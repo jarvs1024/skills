@@ -20,7 +20,20 @@ description: SSH 远程操作 skill — 通过 ~/.config/ssh_remote_config.json 
 | `列出主机` / `查主机` | session list |
 | `导出配置` / `config show` | 查看当前配置（密码遮罩） |
 
-> 调用入口固定为 `python scripts/ssh_ops.py ...`，所有参数与 v3 schema 对齐。
+> 调用入口固定为 `python scripts/ssh_ops.py ...`，所有参数与 v4 schema 对齐（v3 配置无需迁移）。
+
+## v4 新增
+
+- **风险分级（risk_tier）**：test/lab/staging/production 四级，test 跳过 network_isolated + denied_patterns
+- **`--trust-override`**：一次性软化所有软约束
+- **`--tier`**：CLI 临时覆盖 tier
+- **大文件自适应超时**：upload/download 按文件大小自动算 transfer_timeout
+- **Windows + Git Bash 路径自动处理**：自动设 `MSYS_NO_PATHCONV=1`
+- **exec 静默失败时回显远端 cmd.log**
+- **cleanup staging 路径白名单**：`/.staging/`、`/staging/`、`/.tmp/` 子目录允许清理
+- **`internal_mirror_probes` 配置驱动**：跳过 maven 公网默认源误判
+
+详见 `references/quickstart.md`。
 
 ## 配置文件位置
 

@@ -12,30 +12,51 @@ _DENY_PREFIXES = frozenset({
     "/boot", "/proc", "/sys", "/dev", "/home", "/root",
 })
 
+# P2: 业务 staging 子目录白名单。`/home/workflow/.staging/`、`/opt/.staging/`、
+# `/srv/staging/` 这些明确是工作区下的临时目录，允许清理。
+_ALLOW_STAGING_SUFFIXES = (
+    "/.staging/",
+    "/staging/",
+    "/.tmp/",
+)
+
 
 def run_id() -> str:
     return f"ssh-remote-{int(time.time() * 1000)}-{secrets.token_hex(2)}"
 
 
-def is_safe_to_delete(path: str) -> bool:
+def is_safe_to_delete(path: str, force: bool = False) -> bool:
     """Return True only if the path is under an obviously temporary location.
 
-    Remote paths (starting with '/') must be under /tmp/.
+    Remote paths (starting with '/') must be under /tmp/ OR a known staging
+    subdirectory (e.g. /home/workflow/.staging/, /opt/.staging/).
+
     Local paths must not be Windows system directories or the user home itself.
+
+    `force=True` skips _DENY_PREFIXES check (use for explicit user-authorized
+    cleanup of system paths).
     """
     if path.startswith("/"):
-        # Remote POSIX path: must be under /tmp/
+        # Remote POSIX path
         p = PurePosixPath(path)
         if len(p.parts) <= 1:
             return False
         if ".." in p.parts:
             return False
         s = str(p)
+        # P2: 业务 staging 子目录白名单。staging 路径直接放行
+        in_staging = any(suffix in s for suffix in _ALLOW_STAGING_SUFFIXES)
+        if in_staging:
+            return True
+        # 必须在 /tmp/ 下（除非 force=True 显式授权）
         if not s.startswith("/tmp/"):
-            return False
-        for prefix in _DENY_PREFIXES:
-            if s.startswith(prefix + "/") or s == prefix:
+            if not force:
                 return False
+            # force=True：跳过 /tmp/ 限制，但仍走 DENY 检查
+        if not force:
+            for prefix in _DENY_PREFIXES:
+                if s.startswith(prefix + "/") or s == prefix:
+                    return False
         return True
     # Local path: Windows-aware safety checks
     p = Path(path).expanduser().resolve()
@@ -75,14 +96,14 @@ class CleanupRegistry:
     def add_remote(self, client, remote_path: str) -> None:
         self.remote_paths.append((client, remote_path))
 
-    def cleanup(self, dry_run: bool = False) -> None:
+    def cleanup(self, dry_run: bool = False, force: bool = False) -> None:
         self.dry_run = dry_run
-        self._cleanup_remote()
-        self._cleanup_local()
+        self._cleanup_remote(force=force)
+        self._cleanup_local(force=force)
 
-    def _cleanup_remote(self) -> None:
+    def _cleanup_remote(self, force: bool = False) -> None:
         for client, remote_path in self.remote_paths:
-            if not is_safe_to_delete(remote_path):
+            if not is_safe_to_delete(remote_path, force=force):
                 print(f"[WARN] refusing to clean remote system path: {remote_path}")
                 continue
             if self.dry_run:
@@ -96,9 +117,9 @@ class CleanupRegistry:
             except Exception as exc:
                 print(f"[WARN] failed to clean remote {remote_path}: {exc}")
 
-    def _cleanup_local(self) -> None:
+    def _cleanup_local(self, force: bool = False) -> None:
         for p in reversed(self.local_paths):
-            if not is_safe_to_delete(str(p)):
+            if not is_safe_to_delete(str(p), force=force):
                 print(f"[WARN] refusing to clean local system path: {p}")
                 continue
             if self.dry_run:

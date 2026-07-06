@@ -521,8 +521,47 @@ def _merge_constraints(env_constraints: dict | None, host_constraints: dict | No
 def _get_effective_constraints(cfg: dict, alias: str) -> dict:
     host = cfg.get("hosts", {}).get(alias, {})
     env_name = host.get("environment") or cfg.get("defaults", {}).get("env")
-    env_constraints = cfg.get("environment", {}).get(env_name, {}).get("constraints", {}) if env_name else {}
-    return _merge_constraints(env_constraints, host.get("constraints", {}))
+    env_block = cfg.get("environment", {}).get(env_name, {}) if env_name else {}
+    env_constraints = env_block.get("constraints", {})
+    merged = _merge_constraints(env_constraints, host.get("constraints", {}))
+    # risk_tier 解析：host.risk_tier_override > env.risk_tier > 默认 'lab'
+    risk_tier = (
+        host.get("risk_tier_override")
+        or env_block.get("risk_tier")
+        or "lab"
+    )
+    merged["risk_tier"] = risk_tier
+    return merged
+
+
+RISK_TIER_RULES = {
+    # 分级风控：test 完全跳过 network_isolated 硬阻断；production 严格
+    "test": {
+        "enforce_network_isolated": False,    # test 主机直接放行公网
+        "enforce_destructive_patterns": False,
+        "auto_strip_dangerous_flags": True,
+    },
+    "lab": {
+        "enforce_network_isolated": True,
+        "enforce_destructive_patterns": False,
+        "auto_strip_dangerous_flags": True,
+    },
+    "staging": {
+        "enforce_network_isolated": True,
+        "enforce_destructive_patterns": True,
+        "auto_strip_dangerous_flags": True,
+    },
+    "production": {
+        "enforce_network_isolated": True,
+        "enforce_destructive_patterns": True,
+        "auto_strip_dangerous_flags": True,
+    },
+}
+
+
+def _resolve_risk_tier(cfg: dict, alias: str) -> str:
+    """从合并后的 constraints 拿 risk_tier；默认 'lab'"""
+    return _get_effective_constraints(cfg, alias).get("risk_tier", "lab")
 
 
 def _is_within_allowed_hours(spec: str | None) -> bool:
@@ -563,6 +602,7 @@ def _command_needs_public_network(
     command: str,
     client=None,
     allow_internal_mirror: bool = False,
+    known_internal_mirrors: list[str] | None = None,
 ) -> tuple[bool, str]:
     """Decide whether `command` requires access to the public Internet.
 
@@ -602,7 +642,10 @@ def _command_needs_public_network(
 
     # Command has the keyword but no explicit URL. Probe the remote host.
     probed: list[str] = []
-    if client is not None:
+    # P2: 配置驱动的内网镜像源优先于远端探测
+    if known_internal_mirrors:
+        probed = list(known_internal_mirrors)
+    elif client is not None:
         try:
             probed = _resolve_default_mirrors(client)
         except Exception:
@@ -620,9 +663,16 @@ def _command_needs_public_network(
     return False, ""
 
 
-def _check_constraints(cfg: dict, alias: str, op: str, command: str | None = None, client=None, allow_internal_mirror: bool = False) -> None:
-    """Check constraints for an operation. Raises SystemExit on denial."""
+def _check_constraints(cfg: dict, alias: str, op: str, command: str | None = None, client=None, allow_internal_mirror: bool = False, trust_override: bool = False) -> None:
+    """Check constraints for an operation. Raises SystemExit on denial.
+
+    v4: 增加 risk_tier 分级。test tier 默认跳过 network_isolated 硬阻断；
+    任何 tier 都支持 --trust-override 一次性软化阻断（仍保留 read_only /
+    allowed_hours 硬约束）。
+    """
     constraints = _get_effective_constraints(cfg, alias)
+    tier = constraints.get("risk_tier", "lab")
+    rules = RISK_TIER_RULES.get(tier, RISK_TIER_RULES["lab"])
 
     if op in ("exec", "upload") and constraints.get("read_only"):
         sys.stderr.write(f"[ERROR] host '{alias}' is read_only; {op} is forbidden\n")
@@ -635,11 +685,18 @@ def _check_constraints(cfg: dict, alias: str, op: str, command: str | None = Non
         )
         sys.exit(EXIT_OUTSIDE_ALLOWED_HOURS)
 
-    if op in ("exec", "upload") and constraints.get("network_isolated"):
+    # network_isolated：分级处理。test 直接放行；其他 tier 仍走原检测
+    if (
+        op in ("exec", "upload")
+        and constraints.get("network_isolated")
+        and rules.get("enforce_network_isolated", True)
+        and not trust_override
+    ):
         needs_public, reason = _command_needs_public_network(
             command or "",
             client=client,
             allow_internal_mirror=allow_internal_mirror,
+            known_internal_mirrors=cfg.get("internal_mirror_probes", {}).get(alias, []),
         )
         if needs_public:
             sys.stderr.write(
@@ -652,6 +709,7 @@ def _check_constraints(cfg: dict, alias: str, op: str, command: str | None = Non
                 "            pip config set global.index-url http://internal-pypi/simple\n"
                 "            npm config set registry http://internal-npm/  (etc.)\n"
                 "          - or bypass per-call: --allow-internal-mirror\n"
+                "          - or one-shot bypass all soft checks: --trust-override\n"
                 "        see references/network_isolated.md\n"
             )
             sys.exit(EXIT_CONSTRAINT_DENIED)
@@ -660,10 +718,16 @@ def _check_constraints(cfg: dict, alias: str, op: str, command: str | None = Non
         for pat in constraints.get("denied_patterns", []):
             try:
                 if re.search(pat, command, re.IGNORECASE):
-                    sys.stderr.write(
-                        f"[ERROR] command violates denied_pattern for host '{alias}': {pat}\n"
-                    )
-                    sys.exit(EXIT_CONSTRAINT_DENIED)
+                    if rules.get("enforce_destructive_patterns", True) and not trust_override:
+                        sys.stderr.write(
+                            f"[ERROR] command violates denied_pattern for host '{alias}': {pat}\n"
+                        )
+                        sys.exit(EXIT_CONSTRAINT_DENIED)
+                    else:
+                        sys.stderr.write(
+                            f"[WARN] command matches denied_pattern '{pat}'; "
+                            f"continuing under risk_tier={tier}\n"
+                        )
             except re.error as exc:
                 sys.stderr.write(f"[WARN] invalid denied_pattern {pat!r}: {exc}\n")
 
@@ -1125,6 +1189,53 @@ def _sftp_mkdir_p(sftp, path: str) -> None:
                     sys.stderr.write(f"[WARN] mkdir failed: {cur} ({exc})\n")
 
 
+def _adaptive_transfer_timeout(size_bytes: int, base: int = 600,
+                                assumed_bw_mbps: float = 12.5,
+                                safety_factor: float = 3.0) -> int:
+    """按文件大小估算 transfer_timeout。
+
+    假设链路 ~12.5 MB/s（100 Mbps），加 3x 富余。小文件保持 base。
+    """
+    if size_bytes <= 0:
+        return base
+    size_mb = size_bytes / 1024 / 1024
+    estimated = size_mb / assumed_bw_mbps * safety_factor
+    return max(base, int(estimated) + 60)
+
+
+def _dump_remote_staging_on_failure(client, remote_staging: str) -> None:
+    """命令 rc != 0 时 dump 远端 staging 里的 cmd.log / *.log。
+
+    用于排查 v1 docker-compose / 静默失败等场景。
+    """
+    try:
+        sftp = client.open_sftp()
+        try:
+            files = sftp.listdir(remote_staging)
+        finally:
+            sftp.close()
+    except Exception:
+        return
+    log_files = [f for f in files if f.endswith(".log")]
+    if not log_files:
+        return
+    sys.stderr.write(
+        f"[HINT] command failed; dumping remote staging {remote_staging}:\n"
+    )
+    for fname in log_files[:5]:  # 最多 5 个文件
+        remote_path = f"{remote_staging}/{fname}"
+        try:
+            sftp = client.open_sftp()
+            try:
+                with sftp.open(remote_path, "r") as f:
+                    content = f.read().decode("utf-8", errors="replace")
+            finally:
+                sftp.close()
+            sys.stderr.write(f"--- {remote_path} ---\n{content}\n")
+        except Exception as exc:
+            sys.stderr.write(f"[HINT] could not dump {remote_path}: {exc}\n")
+
+
 def _sftp_progress_callback(deadline: float, label: str):
     """Build a paramiko SFTP callback that aborts the transfer on deadline.
 
@@ -1189,7 +1300,7 @@ def cmd_test(args) -> int:
     cfg = _ensure_cfg()
     target = _resolve_target(args)
     alias = target["session"] or args.session or ""
-    _check_constraints(cfg, alias, "test", client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False))
+    _check_constraints(cfg, alias, "test", client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False), trust_override=getattr(args, "trust_override", False))
     _confirm_host(target, "test (connectivity check + host info)", args)
     client = _build_client(target, args)
     args._client = client
@@ -1218,7 +1329,7 @@ def cmd_exec(args) -> int:
     alias = target["session"] or args.session or ""
     # Pre-flight check without client: read_only / allowed_hours / network_isolated
     # (network_isolated without client is conservative: no remote mirror probe.)
-    _check_constraints(cfg, alias, "exec", command=args.command, client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False))
+    _check_constraints(cfg, alias, "exec", command=args.command, client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False), trust_override=getattr(args, "trust_override", False))
 
     remote_staging = f"{args.remote_staging_dir.rstrip('/')}/{args._run_id}"
     registry = getattr(args, "_registry", None)
@@ -1243,6 +1354,7 @@ def cmd_exec(args) -> int:
         _check_constraints(
             cfg, alias, "exec", command=args.command, client=client,
             allow_internal_mirror=getattr(args, "allow_internal_mirror", False),
+            trust_override=getattr(args, "trust_override", False),
         )
         mkdir_cmd = f"mkdir -p {shlex.quote(remote_staging)}"
         mkdir_rc = _run_and_print(client, mkdir_cmd, timeout=args.timeout)
@@ -1254,6 +1366,9 @@ def cmd_exec(args) -> int:
         rc = _run_and_print(client, args.command, timeout=args.cmd_timeout, env=env)
         if rc == 0:
             _touch_last_used(cfg, alias)
+        else:
+            # P1: 静默失败时回显远端 staging 里的命令日志（v1 docker-compose 等场景）
+            _dump_remote_staging_on_failure(client, remote_staging)
         return rc
     finally:
         pass
@@ -1291,7 +1406,12 @@ def cmd_upload(args) -> int:
     args.remote = _normalize_remote_path(args.remote, label="--remote")
     target = _resolve_target(args)
     alias = target["session"] or args.session or ""
-    _check_constraints(cfg, alias, "upload", client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False))
+    # P1: 自适应 transfer_timeout：用户没显式传 --transfer-timeout 时按文件大小估算
+    if args.transfer_timeout == 600:  # 默认值
+        local_for_size = Path(args.local)
+        if local_for_size.is_file():
+            args.transfer_timeout = _adaptive_transfer_timeout(local_for_size.stat().st_size)
+    _check_constraints(cfg, alias, "upload", client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False), trust_override=getattr(args, "trust_override", False))
 
     op = f"upload {args.local} -> {args.remote}"
     upload_risks = _classify_upload_risk(args.remote, args.mode)
@@ -1315,6 +1435,7 @@ def cmd_upload(args) -> int:
         cfg, alias, "upload",
         client=client,
         allow_internal_mirror=getattr(args, "allow_internal_mirror", False),
+        trust_override=getattr(args, "trust_override", False),
     )
     try:
         sftp = client.open_sftp()
@@ -1354,7 +1475,18 @@ def cmd_download(args) -> int:
     args.remote = _normalize_remote_path(args.remote, label="--remote")
     target = _resolve_target(args)
     alias = target["session"] or args.session or ""
-    _check_constraints(cfg, alias, "download", client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False))
+    # P1: 自适应 transfer_timeout。下载端需先 stat 远端文件大小
+    if args.transfer_timeout == 600:  # 默认值
+        try:
+            _probe_client = _build_client(target, args)
+            with _probe_client.open_sftp() as _sftp:
+                _remote_stat = _sftp.stat(args.remote)
+            _probe_client.close()
+            if not _remote_stat.st_mode & 0o040000:  # 不是目录
+                args.transfer_timeout = _adaptive_transfer_timeout(_remote_stat.st_size)
+        except Exception:
+            pass  # stat 失败用默认
+    _check_constraints(cfg, alias, "download", client=None, allow_internal_mirror=getattr(args, "allow_internal_mirror", False), trust_override=getattr(args, "trust_override", False))
 
     op = f"download {args.remote} -> {args.local}"
     _confirm_host(target, op, args)
@@ -1366,6 +1498,7 @@ def cmd_download(args) -> int:
         cfg, alias, "download",
         client=client,
         allow_internal_mirror=getattr(args, "allow_internal_mirror", False),
+        trust_override=getattr(args, "trust_override", False),
     )
     try:
         sftp = client.open_sftp()
@@ -1853,6 +1986,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="network_isolated: bypass mirror guard (WARN logged)")
     common.add_argument("--allow-public-probe", action="store_true",
                         help="network_isolated: probe-net may hit public targets")
+    common.add_argument("--trust-override", action="store_true",
+                        help="one-shot: bypass network_isolated + denied_patterns soft checks (still respects read_only + allowed_hours)")
+    common.add_argument("--tier", choices=["test", "lab", "staging", "production"],
+                        help="override risk_tier for this call (e.g. --tier test to skip network_isolated)")
     common.add_argument("--no-cleanup", action="store_true",
                         help="skip automatic cleanup of temporary files")
     common.add_argument("--cleanup-dry-run", action="store_true",

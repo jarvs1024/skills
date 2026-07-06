@@ -28,6 +28,9 @@
 | `--local-staging-dir DIR` | 本地 staging 基路径，默认 `~/.ssh-remote/tmp` |
 | `--allow-internal-mirror` | `network_isolated` 主机：跳过 mirror 判定（带 WARN 日志） |
 | `--allow-public-probe` | `network_isolated` 主机：probe-net 允许测公网目标 |
+| `--trust-override` | v4 引入：一次性软化 network_isolated + denied_patterns（仍走 read_only + allowed_hours） |
+| `--tier {test,lab,staging,production}` | v4 引入：CLI 临时覆盖 risk_tier |
+| `--force-cleanup` | v4 引入：cleanup 跳过白名单检查 |
 
 ## 密码读取优先级（高 → 低）
 

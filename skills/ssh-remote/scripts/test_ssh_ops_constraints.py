@@ -115,7 +115,10 @@ def test_read_only_allows_test_and_download():
 # denied_patterns
 # ---------------------------------------------------------------------------
 def test_denied_pattern_blocks_command():
-    cfg = _cfg(env_constraints={"denied_patterns": ["reboot", "shutdown"]})
+    # v4: denied_patterns hard-block only at staging/production tier.
+    cfg = _cfg()
+    cfg["environment"]["lab"]["risk_tier"] = "production"
+    cfg["environment"]["lab"]["constraints"]["denied_patterns"] = ["reboot", "shutdown"]
     with pytest.raises(SystemExit) as exc_info:
         _check_constraints(cfg, "h1", "exec", command="sudo reboot now")
     assert exc_info.value.code == EXIT_CONSTRAINT_DENIED
