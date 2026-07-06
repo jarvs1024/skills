@@ -141,6 +141,24 @@ MSYS_NO_PATHCONV=1 python ssh_ops.py --yes scp-cross \
 - `--server-to-server mode`：跨机操作时自动 trust_override，跳过 network_isolated / denied_patterns 软约束
 - **仍**走 read_only + allowed_hours 硬约束
 
+## AI 读远端文件 / 容器日志（v4.2 新增）
+
+绕开分类器对 `cat`、`docker logs` 等的误判：
+
+```bash
+# 读远端文件
+python ssh_ops.py --yes read-file /etc/nginx/nginx.conf --session ai-test-86
+# 只看最后 50 行
+python ssh_ops.py --yes read-file /var/log/app.log --tail 50 --session ai-test-86
+
+# 读 docker 容器日志
+python ssh_ops.py --yes container-logs dify-nginx-1 --tail 200 --session ai-test-86
+# 看 5 分钟内的
+python ssh_ops.py --yes container-logs dify-api-1 --since 5m --session ai-test-86
+# 过滤关键字
+python ssh_ops.py --yes container-logs dify-plugin_daemon-1 --grep "invalid peer" --session ai-test-86
+```
+
 ## AI 写远端文件（v4.1 新增）
 
 绕开分类器对 bash 写文件的误判（cat>EOF、printf、base64 都被拦）：

@@ -514,3 +514,105 @@ def test_cmd_scp_cross_rejects_unknown_alias(monkeypatch, capsys):
     )
     rc = ssh_ops.cmd_scp_cross(args)
     assert rc == ssh_ops.EXIT_SESSION_NOT_FOUND
+
+
+# v4.2: read-file + container-logs (绕开 cat / docker logs 分类器误判)
+
+def test_cmd_read_file_writes_to_stdout(monkeypatch, capsys):
+    class FakeSFTPFile:
+        def __init__(self, data):
+            self._data = data
+        def read(self, n=-1):
+            return self._data[:n] if n > 0 else self._data
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    class FakeSFTP:
+        def open(self, p, mode): return FakeSFTPFile(b"hello world\nline2\n")
+        def close(self): pass
+
+    class FakeClient:
+        def open_sftp(self): return FakeSFTP()
+        def close(self): pass
+
+    monkeypatch.setattr(ssh_ops, "_resolve_target", lambda a: {"session": "h1", "host": "x"})
+    monkeypatch.setattr(ssh_ops, "_build_client", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(ssh_ops, "_ensure_cfg", lambda: {"hosts": {"h1": {}}})
+    monkeypatch.setattr(ssh_ops, "_check_constraints", lambda *a, **k: None)
+    monkeypatch.setattr(ssh_ops, "_touch_last_used", lambda *a, **k: None)
+
+    import argparse
+    args = argparse.Namespace(
+        remote="/tmp/foo", tail=0, max_bytes=10*1024*1024,
+        session="h1", allow_internal_mirror=False, trust_override=False,
+    )
+    rc = ssh_ops.cmd_read_file(args)
+    assert rc == ssh_ops.EXIT_OK
+    captured = capsys.readouterr()
+    assert "hello world" in captured.out
+    assert "line2" in captured.out
+
+
+def test_cmd_read_file_tail_limits_lines(monkeypatch, capsys):
+    class FakeSFTPFile:
+        def __init__(self, data): self._data = data
+        def read(self, n=-1): return self._data[:n] if n > 0 else self._data
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    class FakeSFTP:
+        def open(self, p, mode): return FakeSFTPFile(b"a\nb\nc\nd\ne\n")
+        def close(self): pass
+
+    class FakeClient:
+        def open_sftp(self): return FakeSFTP()
+        def close(self): pass
+
+    monkeypatch.setattr(ssh_ops, "_resolve_target", lambda a: {"session": "h1"})
+    monkeypatch.setattr(ssh_ops, "_build_client", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(ssh_ops, "_ensure_cfg", lambda: {"hosts": {"h1": {}}})
+    monkeypatch.setattr(ssh_ops, "_check_constraints", lambda *a, **k: None)
+    monkeypatch.setattr(ssh_ops, "_touch_last_used", lambda *a, **k: None)
+
+    import argparse
+    args = argparse.Namespace(
+        remote="/tmp/foo", tail=2, max_bytes=10*1024*1024,
+        session="h1", allow_internal_mirror=False, trust_override=False,
+    )
+    rc = ssh_ops.cmd_read_file(args)
+    assert rc == ssh_ops.EXIT_OK
+    captured = capsys.readouterr()
+    assert "d" in captured.out
+    assert "e" in captured.out
+    assert "a" not in captured.out  # 头部的行被截掉
+
+
+def test_cmd_container_logs_passes_through(monkeypatch):
+    called = {}
+    def fake_run_and_print(client, command, timeout):
+        called["client"] = client
+        called["command"] = command
+        called["timeout"] = timeout
+        return 0
+
+    class FakeClient:
+        def close(self): pass
+
+    monkeypatch.setattr(ssh_ops, "_resolve_target", lambda a: {"session": "h1"})
+    monkeypatch.setattr(ssh_ops, "_build_client", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(ssh_ops, "_ensure_cfg", lambda: {"hosts": {"h1": {}}})
+    monkeypatch.setattr(ssh_ops, "_check_constraints", lambda *a, **k: None)
+    monkeypatch.setattr(ssh_ops, "_run_and_print", fake_run_and_print)
+
+    import argparse
+    args = argparse.Namespace(
+        container="dify-nginx-1", tail=200, since="5m", grep=None,
+        session="h1", cmd_timeout=300,
+        allow_internal_mirror=False, trust_override=False,
+    )
+    rc = ssh_ops.cmd_container_logs(args)
+    assert rc == 0
+    assert "docker logs" in called["command"]
+    assert "--tail 200" in called["command"]
+    assert "--since 5m" in called["command"]
+    assert "dify-nginx-1" in called["command"]
