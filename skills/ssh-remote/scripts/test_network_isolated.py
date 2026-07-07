@@ -3,6 +3,8 @@ from ssh_ops import (
     _is_internal_host,
     _extract_urls,
     _extract_host_from_url,
+    _extract_bare_hosts,
+    _all_internal_targets,
     _command_needs_public_network,
 )
 
@@ -148,4 +150,99 @@ def test_needs_public_ssh_internal_allowed():
     needs, reason = _command_needs_public_network(
         "git clone ssh://git@gitlab.internal/repo"
     )
+    assert needs is False
+
+
+# --- _extract_bare_hosts / _all_internal_targets --- #
+# Fix for the user-reported false positives: `ping 10.20.68.86` and
+# `ssh user@gitlab.internal` should not fall through to mirror probe when
+# the target is internal.
+
+def test_extract_bare_hosts_ipv4():
+    assert _extract_bare_hosts("ping 10.0.0.1") == ["10.0.0.1"]
+    assert _extract_bare_hosts("ping 10.20.68.86") == ["10.20.68.86"]
+
+
+def test_extract_bare_hosts_user_at_ip():
+    assert _extract_bare_hosts("ssh user@10.0.0.5") == ["10.0.0.5"]
+    assert _extract_bare_hosts("scp f user@10.0.0.5:/x /y") == ["10.0.0.5"]
+
+
+def test_extract_bare_hosts_private_suffix():
+    assert _extract_bare_hosts("ssh user@gitlab.internal") == ["gitlab.internal"]
+    assert _extract_bare_hosts("ssh user@fileserver.corp") == ["fileserver.corp"]
+
+
+def test_extract_bare_hosts_skips_filesystems():
+    # Filesystem paths must not be parsed as hostnames.
+    assert _extract_bare_hosts("rm -rf /tmp/foo.tar.gz") == []
+    assert _extract_bare_hosts("yum install -y foo") == []
+    assert _extract_bare_hosts("") == []
+
+
+def test_extract_bare_hosts_dev_tcp():
+    """bash /dev/tcp/<host>/<port> is a valid internal-host bare target."""
+    assert _extract_bare_hosts("/dev/tcp/10.0.0.5/22") == ["10.0.0.5"]
+
+
+def test_all_internal_targets_internal_only():
+    ok, hosts = _all_internal_targets("ping 10.20.68.86")
+    assert ok is True
+    assert hosts == ["10.20.68.86"]
+
+
+def test_all_internal_targets_mixed_public_falls_through():
+    """`ping 10.0.0.1 8.8.8.8` has a public target -> not internal-only."""
+    ok, _ = _all_internal_targets("ping 10.0.0.1 8.8.8.8")
+    assert ok is False
+
+
+def test_all_internal_targets_empty_command():
+    ok, hosts = _all_internal_targets("")
+    assert ok is False
+    assert hosts == []
+
+
+# --- _command_needs_public_network: bare-target shortcut --- #
+
+def test_ping_internal_ip_short_circuits():
+    """Bare-IPv4 path: keyword triggers, no URL, all internal -> allow."""
+    needs, reason = _command_needs_public_network("ping 10.20.68.86")
+    assert needs is False
+    assert reason == ""
+
+
+def test_ssh_user_at_internal_hostname_short_circuits():
+    needs, reason = _command_needs_public_network("ssh user@gitlab.internal")
+    assert needs is False
+
+
+def test_scp_user_at_internal_ip_short_circuits():
+    needs, _ = _command_needs_public_network("scp f.tar user@10.0.0.5:/tmp/")
+    assert needs is False
+
+
+def test_rsync_internal_target_short_circuits():
+    needs, _ = _command_needs_public_network(
+        "rsync -avz user@storage.internal:/data /backup"
+    )
+    assert needs is False
+
+
+def test_nslookup_internal_suffix_short_circuits():
+    needs, _ = _command_needs_public_network("nslookup fileserver.corp")
+    assert needs is False
+
+
+def test_ping_public_ip_falls_through_to_probe():
+    """8.8.8.8 is extracted but not internal -> falls through. client=None
+    returns (False, '') (deferred to post-build re-check), not denied."""
+    needs, _ = _command_needs_public_network("ping 8.8.8.8")
+    assert needs is False
+
+
+def test_ssh_public_hostname_falls_through():
+    """`ssh user@evil.com` has no private suffix, no IP -> nothing extracted,
+    falls through to mirror probe (deferred without client)."""
+    needs, _ = _command_needs_public_network("ssh user@evil.com")
     assert needs is False

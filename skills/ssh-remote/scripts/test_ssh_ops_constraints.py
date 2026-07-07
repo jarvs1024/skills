@@ -227,3 +227,105 @@ def test_network_isolated_inherits_from_environment():
         host_constraints={"network_isolated": False},
     )
     assert _get_effective_constraints(cfg2, "h1")["network_isolated"] is False
+
+
+# --- --trust-override transparency banner --- #
+# P5 from the over-strict audit: a [TRUST-OVERRIDE] banner should name which
+# soft checks are being bypassed so post-mortem analysis can attribute.
+
+def _trust_cfg():
+    """A config with all three soft-check constraints active."""
+    return {
+        "version": 4,
+        "defaults": {"env": "lab"},
+        "environment": {
+            "lab": {
+                "risk_tier": "lab",
+                "constraints": {
+                    "network_isolated": True,
+                    "denied_patterns": ["reboot"],
+                },
+            },
+        },
+        "hosts": {
+            "h1": {
+                "host": "10.0.0.1",
+                "user": "root",
+                "environment": "lab",
+            },
+        },
+    }
+
+
+def test_trust_override_banner_lists_bypassed_checks(capsys):
+    """trust_override=True prints [TRUST-OVERRIDE] with the active soft checks."""
+    cfg = _trust_cfg()
+    _check_constraints(
+        cfg, "h1", "exec",
+        command="uname -a",  # safe command, won't be denied anyway
+        client=None,
+        allow_internal_mirror=False,
+        trust_override=True,
+    )
+    err = capsys.readouterr().err
+    assert "[TRUST-OVERRIDE]" in err
+    assert "user --trust-override" in err
+    # network_isolated=True is configured; should be listed.
+    assert "network_isolated" in err
+    # denied_patterns is non-empty; should be listed.
+    assert "denied_patterns" in err
+
+
+def test_trust_override_server_to_server_label(capsys):
+    """When other_alias != None, the banner says 'auto (server-to-server)'.
+
+    This is the v4.1 path: scp-cross / cross-host calls auto-apply
+    trust_override, so the banner distinguishes AI-driven vs server-driven
+    bypasses for audit clarity.
+    """
+    cfg = _trust_cfg()
+    _check_constraints(
+        cfg, "h1", "exec",
+        command="uname -a",
+        client=None,
+        allow_internal_mirror=False,
+        trust_override=False,
+        other_alias="source-host",
+    )
+    err = capsys.readouterr().err
+    assert "[TRUST-OVERRIDE]" in err
+    assert "auto (server-to-server)" in err
+
+
+def test_no_banner_when_no_active_soft_checks(capsys):
+    """If no soft checks are configured, trust_override does NOT print a banner.
+
+    The banner only fires when there's something to bypass — keeps the
+    transcript quiet for routine calls.
+    """
+    cfg = {
+        "version": 4,
+        "defaults": {"env": "lab"},
+        "environment": {
+            "lab": {
+                "risk_tier": "lab",
+                "constraints": {},
+            },
+        },
+        "hosts": {
+            "h1": {
+                "host": "10.0.0.1",
+                "user": "root",
+                "environment": "lab",
+            },
+        },
+    }
+    _check_constraints(
+        cfg, "h1", "exec",
+        command="uname -a",
+        client=None,
+        allow_internal_mirror=False,
+        trust_override=True,
+    )
+    err = capsys.readouterr().err
+    assert "[TRUST-OVERRIDE]" not in err

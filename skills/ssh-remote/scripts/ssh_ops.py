@@ -199,6 +199,72 @@ def _extract_host_from_url(url: str) -> str:
     return m.group(1) if m else ""
 
 
+# Internal-target heuristics for the network_isolated guard.
+# --------------------------------------------------------------------------- #
+# Detect bare IPv4 / private-suffix host tokens in commands that don't use a
+# URL scheme. Lets `ping 10.0.0.1` / `ssh user@gitlab.internal` short-circuit
+# the network_isolated check without falling through to mirror probe.
+# --------------------------------------------------------------------------- #
+_BARE_HOST_LEADING_CHARS = r"(?:^|[\s/;|&\"'])"
+_BARE_USER_AT = r"(?:[\w.+-]+@)?"
+# Lookahead keeps `10.0.0.1.bad.com` from being misparsed as IPv4 `10.0.0.1`.
+_BARE_TAIL_GUARD = r"(?![.\w])"
+
+
+def _extract_bare_hosts(command: str) -> list[str]:
+    """Extract likely bare host tokens (IPv4 / private-suffix hostnames).
+
+    Only catches non-URL host mentions — URLs are handled by
+    ``_extract_urls``. Conservative extraction so false negatives fall
+    through to the existing mirror-probe path; every candidate is also
+    re-checked by ``_is_internal_host`` downstream.
+
+    Captured:
+        ping 10.20.68.86            -> ['10.20.68.86']
+        ssh user@gitlab.internal    -> ['gitlab.internal']
+        scp f user@10.0.0.5:/tmp    -> ['10.0.0.5']
+        /dev/tcp/10.0.0.5/22        -> ['10.0.0.5']
+
+    NOT captured (falls through to mirror probe):
+        rm -rf file.tar.gz          -> []
+        yum install -y foo          -> []
+    """
+    if not command:
+        return []
+    hosts: set[str] = set()
+    # IPv4: optional user@ prefix, optional :port suffix.
+    for m in re.finditer(
+        _BARE_HOST_LEADING_CHARS + _BARE_USER_AT + r"(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?" + _BARE_TAIL_GUARD,
+        command,
+    ):
+        hosts.add(m.group(1))
+    # Hostnames with private suffixes (.internal, .corp, etc.).
+    suffix_alt = "|".join(re.escape(s.lstrip(".")) for s in _PRIVATE_HOSTNAME_SUFFIXES)
+    for m in re.finditer(
+        _BARE_HOST_LEADING_CHARS + _BARE_USER_AT + r"([a-zA-Z0-9][a-zA-Z0-9_.]*\.(?:" + suffix_alt + r"))" + _BARE_TAIL_GUARD,
+        command,
+        re.IGNORECASE,
+    ):
+        hosts.add(m.group(1))
+    return sorted(hosts)
+
+
+def _all_internal_targets(command: str) -> tuple[bool, list[str]]:
+    """If bare hosts/IPs in `command` are all internal, return (True, targets).
+
+    Returns ``(False, [])`` when:
+      - no targets could be extracted (caller falls through to mirror probe)
+      - any extracted target is not internal
+    """
+    bare = _extract_bare_hosts(command)
+    if not bare:
+        return False, []
+    internal = [h for h in bare if _is_internal_host(h)]
+    if len(internal) == len(bare):
+        return True, internal
+    return False, []
+
+
 def _resolve_default_mirrors(client) -> list[str]:
     """Probe the remote host for configured package-manager mirrors.
 
@@ -640,6 +706,15 @@ def _command_needs_public_network(
     if internal_urls and not public_urls:
         return False, ""
 
+    # Bare-target heuristic: when the command only mentions internal IPv4
+    # addresses / private-suffix hostnames (e.g. `ping 10.20.68.86`,
+    # `ssh user@gitlab.internal`), skip the slower mirror probe and allow.
+    # Anything not matching the heuristic (including public IPs) falls
+    # through to the mirror probe path below.
+    internal_only, _internal_targets = _all_internal_targets(command)
+    if internal_only:
+        return False, ""
+
     # Command has the keyword but no explicit URL. Probe the remote host.
     probed: list[str] = []
     # P2: 配置驱动的内网镜像源优先于远端探测
@@ -681,6 +756,23 @@ def _check_constraints(cfg: dict, alias: str, op: str, command: str | None = Non
     # v4.1: server-to-server mode —— other_alias 非 None 时自动 trust_override
     if other_alias is not None:
         trust_override = True
+
+    # v4.4: trust-override transparency — surface exactly which soft checks
+    # are being bypassed so post-mortem analysis can attribute the override.
+    if trust_override:
+        bypassing: list[str] = []
+        if constraints.get("network_isolated"):
+            bypassing.append("network_isolated")
+        if op in ("exec", "upload") and constraints.get("read_only"):
+            bypassing.append("read_only")
+        if constraints.get("denied_patterns"):
+            bypassing.append("denied_patterns")
+        if bypassing:
+            source = "auto (server-to-server)" if other_alias is not None else "user --trust-override"
+            sys.stderr.write(
+                f"[TRUST-OVERRIDE] {source}; bypassing soft checks: "
+                f"{', '.join(bypassing)}\n"
+            )
 
     if op in ("exec", "upload") and constraints.get("read_only"):
         sys.stderr.write(f"[ERROR] host '{alias}' is read_only; {op} is forbidden\n")
@@ -2412,6 +2504,8 @@ def main(argv=None) -> int:
     finally:
         if not args.no_cleanup:
             registry.cleanup(dry_run=args.cleanup_dry_run)
+            # Surface skip/fail counts that were previously only [WARN]'d.
+            print(registry.summary())
         client = getattr(args, "_client", None)
         if client is not None:
             try:

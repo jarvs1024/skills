@@ -89,6 +89,13 @@ class CleanupRegistry:
         self.local_paths: List[Path] = []
         self.remote_paths: List[tuple[Any, str]] = []
         self.dry_run: bool = False
+        # Per-invocation counters reset by `cleanup()` and consumed by `summary()`.
+        self.last_cleaned: int = 0
+        self.last_skipped: int = 0
+        self.last_failed: int = 0
+        self.last_dry_run: int = 0
+        self.last_skipped_paths: List[str] = []
+        self.last_failed_paths: List[str] = []
 
     def add_local(self, path: Path | str) -> None:
         self.local_paths.append(Path(path).expanduser().resolve())
@@ -98,32 +105,62 @@ class CleanupRegistry:
 
     def cleanup(self, dry_run: bool = False, force: bool = False) -> None:
         self.dry_run = dry_run
+        # Reset per-invocation counters so a stale summary isn't returned.
+        self.last_cleaned = 0
+        self.last_skipped = 0
+        self.last_failed = 0
+        self.last_dry_run = 0
+        self.last_skipped_paths = []
+        self.last_failed_paths = []
         self._cleanup_remote(force=force)
         self._cleanup_local(force=force)
+
+    def summary(self) -> str:
+        """Return a one-line summary of the last cleanup() invocation.
+
+        Format: ``[CLEANUP-SUMMARY] cleaned=<n> skipped=<n> failed=<n> dry_run=<n>``
+        Use after `cleanup()` to surface failures that were previously
+        only printed as [WARN] lines (and lost in scrollback).
+        """
+        return (
+            f"[CLEANUP-SUMMARY] cleaned={self.last_cleaned} "
+            f"skipped={self.last_skipped} "
+            f"failed={self.last_failed} "
+            f"dry_run={self.last_dry_run}"
+        )
 
     def _cleanup_remote(self, force: bool = False) -> None:
         for client, remote_path in self.remote_paths:
             if not is_safe_to_delete(remote_path, force=force):
                 print(f"[WARN] refusing to clean remote system path: {remote_path}")
+                self.last_skipped += 1
+                self.last_skipped_paths.append(f"remote:{remote_path}")
                 continue
             if self.dry_run:
                 print(f"[DRY-RUN] would clean remote: {remote_path}")
+                self.last_dry_run += 1
                 continue
             try:
                 sftp = client.open_sftp()
                 _sftp_rm_r(sftp, remote_path)
                 sftp.close()
                 print(f"[CLEANUP] remote: {remote_path}")
+                self.last_cleaned += 1
             except Exception as exc:
                 print(f"[WARN] failed to clean remote {remote_path}: {exc}")
+                self.last_failed += 1
+                self.last_failed_paths.append(f"remote:{remote_path}")
 
     def _cleanup_local(self, force: bool = False) -> None:
         for p in reversed(self.local_paths):
             if not is_safe_to_delete(str(p), force=force):
                 print(f"[WARN] refusing to clean local system path: {p}")
+                self.last_skipped += 1
+                self.last_skipped_paths.append(f"local:{p}")
                 continue
             if self.dry_run:
                 print(f"[DRY-RUN] would clean local: {p}")
+                self.last_dry_run += 1
                 continue
             try:
                 if p.is_dir():
@@ -131,8 +168,11 @@ class CleanupRegistry:
                 else:
                     p.unlink()
                 print(f"[CLEANUP] local: {p}")
+                self.last_cleaned += 1
             except Exception as exc:
                 print(f"[WARN] failed to clean local {p}: {exc}")
+                self.last_failed += 1
+                self.last_failed_paths.append(f"local:{p}")
 
 
 def _sftp_rm_r(sftp, remote_path: str) -> None:
@@ -149,4 +189,3 @@ def _sftp_rm_r(sftp, remote_path: str) -> None:
                 except IOError:
                     pass
         sftp.rmdir(remote_path)
-
