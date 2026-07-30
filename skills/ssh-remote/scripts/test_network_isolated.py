@@ -5,7 +5,10 @@ from ssh_ops import (
     _extract_host_from_url,
     _extract_bare_hosts,
     _all_internal_targets,
+    _is_internal_host_with_cfg,
+    _extract_inline_mirror_sources,
     _command_needs_public_network,
+    _build_client,
 )
 
 
@@ -246,3 +249,202 @@ def test_ssh_public_hostname_falls_through():
     falls through to mirror probe (deferred without client)."""
     needs, _ = _command_needs_public_network("ssh user@evil.com")
     assert needs is False
+
+
+# --- v4.4: cfg-driven internal_hosts whitelist --- #
+
+def test_is_internal_host_with_cfg_whitelist_exact():
+    """User-listed hostnames are accepted as internal."""
+    assert _is_internal_host_with_cfg("gitlab.corp", ["gitlab.corp"]) is True
+    assert _is_internal_host_with_cfg("internal-docker", ["internal-docker"]) is True
+
+
+def test_is_internal_host_with_cfg_subdomain():
+    """Sub.host of cfg entry also matches."""
+    assert _is_internal_host_with_cfg("api.gitlab.corp", ["gitlab.corp"]) is True
+
+
+def test_is_internal_host_with_cfg_no_match():
+    assert _is_internal_host_with_cfg("evil.com", ["gitlab.corp"]) is False
+    assert _is_internal_host_with_cfg("foo.bar", []) is False
+
+
+def test_is_internal_host_with_cfg_case_insensitive():
+    assert _is_internal_host_with_cfg("GITLAB.CORP", ["gitlab.corp"]) is True
+
+
+# --- v4.4: inline mirror-source extraction --- #
+
+def test_extract_inline_mirror_sources_pip_index():
+    assert _extract_inline_mirror_sources("pip install -i http://gitlab.corp/simple foo") \
+        == ["http://gitlab.corp/simple"]
+
+
+def test_extract_inline_mirror_sources_pip_index_url():
+    assert _extract_inline_mirror_sources(
+        "pip3 install --index-url http://pypi.corp/requests foo"
+    ) == ["http://pypi.corp/requests"]
+
+
+def test_extract_inline_mirror_sources_npm_registry():
+    assert _extract_inline_mirror_sources(
+        "npm install --registry=http://npm.corp/ lodash"
+    ) == ["http://npm.corp/"]
+
+
+def test_extract_inline_mirror_sources_helm_repo():
+    assert _extract_inline_mirror_sources(
+        "helm install --repo http://chart.internal/app"
+    ) == ["http://chart.internal/app"]
+
+
+def test_extract_inline_mirror_sources_terraform_backend():
+    assert _extract_inline_mirror_sources(
+        "terraform init -backend=s3://tfstate.internal/path"
+    ) == ["s3://tfstate.internal/path"]
+
+
+def test_extract_inline_mirror_sources_kubectl_context():
+    assert _extract_inline_mirror_sources(
+        "kubectl --context internal-cluster get nodes"
+    ) == ["internal-cluster"]
+    assert _extract_inline_mirror_sources(
+        "kubectl config use-context staging.corp"
+    ) == ["staging.corp"]
+
+
+def test_extract_inline_mirror_sources_docker_pull_host():
+    out = _extract_inline_mirror_sources("docker pull internal-docker.corp/foo:tag")
+    assert out == ["internal-docker.corp"]
+
+
+def test_extract_inline_mirror_sources_empty():
+    assert _extract_inline_mirror_sources("") == []
+    assert _extract_inline_mirror_sources("rm -rf /tmp/foo.tar.gz") == []
+
+
+# --- v4.4: end-to-end network_isolated with cfg.hosts.internal_hosts --- #
+
+def test_pip_install_inline_mirror_allowed_via_cfg():
+    """pip install -i http://gitlab.corp/foo with internal_hosts=['gitlab.corp']
+    is treated as internal-only (no public URL, no probe needed)."""
+    needs, _ = _command_needs_public_network(
+        "pip install -i http://gitlab.corp/simple requests",
+        cfg_internal_hosts=["gitlab.corp"],
+    )
+    assert needs is False
+
+
+def test_helm_install_inline_mirror_allowed():
+    needs, _ = _command_needs_public_network(
+        "helm install --repo http://chart.corp/cluster1 my-release",
+        cfg_internal_hosts=["chart.corp"],
+    )
+    assert needs is False
+
+
+def test_docker_pull_cfg_host_allowed():
+    needs, _ = _command_needs_public_network(
+        "docker pull internal-docker.corp/foo:tag",
+        cfg_internal_hosts=["internal-docker.corp"],
+    )
+    assert needs is False
+
+
+def test_pip_install_inline_mirror_public_blocked():
+    """If -i URL points to a public host (not in cfg whitelist), still blocked."""
+    needs, _ = _command_needs_public_network(
+        "pip install -i https://pypi.org/simple requests",
+    )
+    assert needs is True
+
+
+# --- v4.4: known_hosts preservation regression --- #
+# On Windows + Git Bash, paramiko's load_system_host_keys() resolves ~/.ssh/
+# known_hosts via os.path.expanduser which can land on a *different* path
+# than Path.home()/.ssh. The fix in _build_client pins both load and save to
+# the same Path.home()-derived kh_file, so save() doesn't truncate previously-
+# known hosts to just the newly-trusted one.
+_DUMMY_KH_LINE = None  # filled by a fixture below
+
+
+def test_known_hosts_save_preserves_existing_entries(tmp_path):
+    """HostKeys.save() must preserve previously-loaded entries.
+
+    This is the contract that breaks when load and save target different
+    files: a successful connect with --trust-host calls save() which
+    truncates the file (mode='w') before writing the in-memory collection.
+    If load had previously populated the in-memory HostKeys from the same
+    file, all original entries are still there and get rewritten.
+    """
+    import paramiko
+    from paramiko.hostkeys import HostKeys
+
+    kh_file = tmp_path / "known_hosts"
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir(exist_ok=True)
+    key = paramiko.RSAKey.generate(1024)
+    kh_file.write_text(
+        "existing.example.com ssh-rsa " + key.get_base64() + "\n"
+    )
+
+    hk = HostKeys()
+    hk.load(str(kh_file))
+    assert len(hk) == 1, "pre-load count"
+
+    hk.add("new.example.com", "ssh-rsa", key)
+    hk.save(str(kh_file))
+
+    hk2 = HostKeys()
+    hk2.load(str(kh_file))
+    assert len(hk2) == 2, (
+        f"save() must preserve loaded entries; got {len(hk2)}, "
+        f"would have been 1 (truncated to just the new entry)"
+    )
+
+
+def test_build_client_pins_known_hosts_to_path_home(monkeypatch, tmp_path):
+    """_build_client must load + save known_hosts using Path.home()/.ssh,
+    not os.path.expanduser which can diverge on Windows + Git Bash.
+    """
+    # Force Path.home() to our temp dir.
+    monkeypatch.setattr(
+        "ssh_ops.Path.home", staticmethod(lambda: tmp_path)
+    )
+
+    loaded_files: list[str] = []
+
+    class _StubClient:
+        def __init__(self):
+            self._hk = []
+        def load_host_keys(self, path):
+            loaded_files.append(str(path))
+        def load_system_host_keys(self):
+            loaded_files.append("system:")
+        def set_missing_host_key_policy(self, _p):
+            pass
+        def get_host_keys(self):
+            return _StubHostKeys()
+        def connect(self, **_kw):
+            pass
+        def close(self):
+            pass
+
+    class _StubHostKeys:
+        def save(self, _path):
+            pass
+
+    import paramiko
+    monkeypatch.setattr(paramiko, "SSHClient", _StubClient)
+    monkeypatch.setattr(paramiko, "RejectPolicy", lambda: object())
+
+    target = {"host": "1.2.3.4", "port": 22, "user": "u", "password": "p", "key_file": None}
+    class _A: pass
+    a = _A(); a.timeout = 5; a.trust_host = False; a.insecure = False
+    a.host_key = None
+    _build_client(target, a)
+
+    expected = str(tmp_path / ".ssh" / "known_hosts")
+    assert expected in loaded_files, (
+        f"_build_client must load from {expected}, got {loaded_files}"
+    )

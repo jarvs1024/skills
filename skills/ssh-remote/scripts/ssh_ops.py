@@ -249,7 +249,9 @@ def _extract_bare_hosts(command: str) -> list[str]:
     return sorted(hosts)
 
 
-def _all_internal_targets(command: str) -> tuple[bool, list[str]]:
+def _all_internal_targets(
+    command: str, cfg_hosts: list[str] | None = None
+) -> tuple[bool, list[str]]:
     """If bare hosts/IPs in `command` are all internal, return (True, targets).
 
     Returns ``(False, [])`` when:
@@ -259,10 +261,55 @@ def _all_internal_targets(command: str) -> tuple[bool, list[str]]:
     bare = _extract_bare_hosts(command)
     if not bare:
         return False, []
-    internal = [h for h in bare if _is_internal_host(h)]
+    internal = [h for h in bare if _is_internal_host_with_cfg(h, cfg_hosts)]
     if len(internal) == len(bare):
         return True, internal
     return False, []
+
+
+def _is_internal_host_with_cfg(host: str, cfg_hosts=None) -> bool:
+    if _is_internal_host(host):
+        return True
+    if not cfg_hosts:
+        return False
+    h = host.lower().rstrip(".")
+    for ih in cfg_hosts:
+        ihl = ih.lower().rstrip(".")
+        if h == ihl or h.endswith("." + ihl):
+            return True
+    return False
+
+
+_INLINE_MIRROR_VAL_FLAG = re.compile(
+    r'(?:^|[\s/])(-{1,2})(?:i\b|index-url|extra-index-url|registry|repo|backend-config|backend)\s*[=:]?\s*(["\']?)(\S+?)\2(?=\s|$)'
+)
+_INLINE_MIRROR_KCTX_FLAG = re.compile(
+    r"(?:^|[\s])(?:--context|use-context|config\s+use-context)\s+(\S+)"
+)
+_INLINE_MIRROR_DOCKER_FLAG = re.compile(
+    r"\bdocker\s+(?:pull|run)\s+(?:-{1,2}[A-Za-z][\w-]*(?:=\S+|\s+\S+))*\s*"
+    r"([A-Za-z0-9][A-Za-z0-9._-]+(?::\d+)?)/[\w./:@_-]+"
+)
+
+
+def _extract_inline_mirror_sources(command: str) -> list[str]:
+    """URL/hostname tokens passed as inline mirror flags.
+
+    Captures: -i/--index-url/--extra-index-url (pip), --registry (npm/yarn/pnpm),
+    --repo (helm), -backend-config/-backend (terraform), --context/use-context
+    (kubectl), and `docker pull/run HOST/IMAGE` host part.
+    """
+    if not command:
+        return []
+    out: list[str] = []
+    for m in _INLINE_MIRROR_VAL_FLAG.finditer(command):
+        out.append(m.group(3))
+    for m in _INLINE_MIRROR_KCTX_FLAG.finditer(command):
+        out.append(m.group(1))
+    for m in _INLINE_MIRROR_DOCKER_FLAG.finditer(command):
+        host = m.group(1).split("/", 1)[0]
+        out.append(host)
+    return list(dict.fromkeys(out))
 
 
 def _resolve_default_mirrors(client) -> list[str]:
@@ -669,6 +716,7 @@ def _command_needs_public_network(
     client=None,
     allow_internal_mirror: bool = False,
     known_internal_mirrors: list[str] | None = None,
+    cfg_internal_hosts: list[str] | None = None,
 ) -> tuple[bool, str]:
     """Decide whether `command` requires access to the public Internet.
 
@@ -697,7 +745,7 @@ def _command_needs_public_network(
     internal_urls: list[str] = []
     for url in urls:
         host = _extract_host_from_url(url)
-        if _is_internal_host(host):
+        if _is_internal_host_with_cfg(host, cfg_internal_hosts):
             internal_urls.append(url)
         else:
             public_urls.append(url)
@@ -706,12 +754,25 @@ def _command_needs_public_network(
     if internal_urls and not public_urls:
         return False, ""
 
+    # Inline mirror-source flags (`-i`/`--registry`/`--repo`/`--context`/docker host).
+    # Routes them through the cfg-driven whitelist so corp-style hostnames
+    # (`gitlab.corp`, `internal-docker.corp`) avoid the probe.
+    for src in _extract_inline_mirror_sources(command):
+        if "://" in src:
+            host = _extract_host_from_url(src)
+            if host and _is_internal_host_with_cfg(host, cfg_internal_hosts):
+                internal_urls.append(src)
+        else:
+            # bare hostname (kubectl context, docker host part)
+            if _is_internal_host_with_cfg(src, cfg_internal_hosts):
+                internal_urls.append("host://" + src)
+
     # Bare-target heuristic: when the command only mentions internal IPv4
     # addresses / private-suffix hostnames (e.g. `ping 10.20.68.86`,
     # `ssh user@gitlab.internal`), skip the slower mirror probe and allow.
     # Anything not matching the heuristic (including public IPs) falls
     # through to the mirror probe path below.
-    internal_only, _internal_targets = _all_internal_targets(command)
+    internal_only, _internal_targets = _all_internal_targets(command, cfg_internal_hosts)
     if internal_only:
         return False, ""
 
@@ -797,6 +858,11 @@ def _check_constraints(cfg: dict, alias: str, op: str, command: str | None = Non
             client=client,
             allow_internal_mirror=allow_internal_mirror,
             known_internal_mirrors=cfg.get("internal_mirror_probes", {}).get(alias, []),
+            cfg_internal_hosts=(
+                cfg.get("hosts", {}).get(alias, {}).get("internal_hosts")
+                or cfg.get("defaults", {}).get("internal_hosts")
+                or cfg.get("internal_hosts")
+            ),
         )
         if needs_public:
             sys.stderr.write(
@@ -1144,9 +1210,21 @@ def _build_client(target: dict, args):
         sys.exit(EXIT_USAGE)
 
     client = paramiko.SSHClient()
+    # Original: paramiko's load_system_host_keys() resolves ~/.ssh/known_hosts
+    # via os.path.expanduser, which on Windows + Git Bash (or WSL) can return
+    # a *different* file than Path.home()/.ssh. We still call it for compat,
+    # then ALSO explicitly load the canonical Path.home()/.ssh/known_hosts
+    # so save() below truncates the right file with the right in-memory set.
+    kh_dir = Path.home() / ".ssh"
+    kh_dir.mkdir(parents=True, exist_ok=True)
+    kh_file = str(kh_dir / "known_hosts")
     try:
         client.load_system_host_keys()
     except Exception:
+        pass
+    try:
+        client.load_host_keys(kh_file)
+    except OSError:
         pass
     if args.host_key:
         client.load_host_keys(args.host_key)
@@ -1181,12 +1259,11 @@ def _build_client(target: dict, args):
     try:
         client.connect(**connect_kwargs)
         if args.trust_host and not getattr(args, "insecure", False):
-            kh_dir = Path.home() / ".ssh"
-            kh_dir.mkdir(parents=True, exist_ok=True)
-            # AutoAddPolicy populates client._host_keys in memory; persist them
-            # explicitly so subsequent runs don't need --trust-host again.
+            # AutoAddPolicy populated client._host_keys with the new entry;
+            # save() re-serializes the entire collection (loaded + new) to
+            # our canonical path, so previously-known hosts are preserved.
             try:
-                client.get_host_keys().save(str(kh_dir / "known_hosts"))
+                client.get_host_keys().save(kh_file)
             except OSError as exc:
                 sys.stderr.write(f"[WARN] could not save known_hosts: {exc}\n")
     except paramiko.AuthenticationException:
