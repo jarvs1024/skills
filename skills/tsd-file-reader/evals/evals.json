@@ -1,0 +1,64 @@
+{
+  "skill_name": "tsd-file-reader",
+  "evals": [
+    {
+      "id": 1,
+      "eval_name": "detect-tsd-encrypted",
+      "prompt": "帮我看一下这个 tsd 文件是不是加密的，输出基本信息（用 --entropy --summary-only）",
+      "expected_output": "detected=tsd-encrypted, magic TSD-Header-### found at offset 0x008b, entropy ~5.2 bits/byte",
+      "files": ["evals/samples/test_encrypted.tsd"],
+      "assertions": [
+        "output contains 'tsd-encrypted'",
+        "output contains 'TSD-Header-###'",
+        "output contains 'entropy'"
+      ]
+    },
+    {
+      "id": 2,
+      "eval_name": "decode-plain-json",
+      "prompt": "读取 test_plain.json，用 --json 模式输出，确认它是 JSON 明文",
+      "expected_output": "detected=plaintext, format_hint=JSON (object), plaintext_snippet is valid JSON",
+      "files": ["evals/samples/test_plain.json"],
+      "assertions": [
+        "output contains 'plaintext'",
+        "output contains 'JSON (object)'",
+        "JSON output has 'plaintext_snippet' field with valid JSON text"
+      ]
+    },
+    {
+      "id": 3,
+      "eval_name": "detect-gzip-binary",
+      "prompt": "用 --entropy --summary-only 模式检查 test_compressed.gz，判断是加密还是压缩",
+      "expected_output": "entropy 5.5-7.5, format_hint=gzip compressed, not classified as plaintext",
+      "files": ["evals/samples/test_compressed.gz"],
+      "assertions": [
+        "output contains 'gzip compressed'",
+        "entropy value is between 5.5 and 7.5",
+        "detected is not 'plaintext'"
+      ]
+    },
+    {
+      "id": 4,
+      "eval_name": "scan-directory-batch",
+      "prompt": "扫描 evals/samples 目录，告诉我在那个目录里各文件分别是什么类型",
+      "expected_output": "Summary: test_encrypted.tsd=tsd-encrypted, test_plain.json=plaintext, test_compressed.gz=unknown-encrypted",
+      "files": ["evals/samples/"],
+      "assertions": [
+        "test_encrypted.tsd → tsd-encrypted",
+        "test_plain.json → plaintext",
+        "test_compressed.gz → unknown-encrypted"
+      ]
+    },
+    {
+      "id": 5,
+      "eval_name": "nonexistent-file-error",
+      "prompt": "读取文件 /nonexistent/file.tsd，应该报错退出码 2",
+      "expected_output": "exit code 2, stderr contains 'not found'",
+      "files": [],
+      "assertions": [
+        "exit code equals 2",
+        "stderr contains 'not found'"
+      ]
+    }
+  ]
+}

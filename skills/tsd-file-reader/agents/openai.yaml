@@ -1,0 +1,17 @@
+display_name: TSD File Reader
+short_description: Read and analyze TSD-Header encrypted files (no decryption)
+description: >-
+  Read and analyze TSD-Header encrypted files (SSD test data / DUT attachments).
+  Detects the %TSD-Header-###% magic header, distinguishes encrypted vs plaintext,
+  computes Shannon entropy, and emits hex dump or JSON output.
+  No decryption is attempted — there is no key.
+
+default_prompt: >-
+  Read and analyze the file at the given path using the tsd-file-reader skill.
+  Call: python scripts/read_tsd.py <path> --entropy --json
+  Report: detected type, entropy, magic offset, size, first/last bytes hex.
+  Do NOT attempt to decrypt. If the file is plaintext, decode and show the content.
+
+tool_suggestions:
+  - path: scripts/read_tsd.py
+    description: Core script for TSD file detection and hex dump
