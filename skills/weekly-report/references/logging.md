@@ -178,4 +178,4 @@ Append the answer to the entry as sub-bullets:
   - 风险:无
 ```
 
-When generating a report, the "完成进度" column takes the longest-stated progress; the "风险点" column takes the risk note. If the user skipped, leave the cell empty (not "未指定").
+When generating a report, the "进度" line takes the longest-stated progress; the "风险" line takes the risk note. If the user skipped, leave the line out entirely (not "未指定").

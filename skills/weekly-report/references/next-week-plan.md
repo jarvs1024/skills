@@ -44,24 +44,46 @@
    - `OK` / `确认` / `可以` → 直接落盘
    - `改成: ...` / `加: ...` / `删: 第 N 条` → 修改后再展示一次
    - `你来定` → LLM 按上面规则继续
-   - `空着` / `这周没计划` → 下周计划表只写表头, 不写数据行
+   - `空着` / `这周没计划` → 下周计划章节保留标题, 不写计划行
 4. **不允许**在没有用户回应的情况下直接落盘下周计划
 
-## 下周计划表的格式
+## 下周计划的格式
 
-| 序号 | 优先级 | 工作计划 |
-|---|---|---|
-| 1 | P0 | 推进 BIB_V1.4.3 154 转测适配,继续 bics8 兼容性测试 (上周 20%),解决 fw 初始化 bug |
-| 2 | P0 | 跟进固件 3.1 版本测试,优先解决阻塞项 (fw init 命令不可用),关闭 10 个遗留问题 |
-| 3 | P1 | 修复 #413 回归脚本报错,跑完 P99 latency 全量回归,关闭 #412 |
-| 4 | P1 | 推进《老化准入准出》v0.3 完成审阅,定稿后同步产品与硬件组 |
+```html
+## <span style="color:#2E75B6">下周工作计划 (6/19 ~ 6/25)</span>
+
+<table style="table-layout:fixed;width:100%">
+  <thead>
+    <tr>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;white-space:nowrap;width:10%">优先级</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:90%" colspan="3">工作计划</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#C00000">P0</span></td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0" colspan="3">推进 BIB_V1.4.3 154 转测适配,继续 bics8 兼容性测试</td>
+    </tr>
+    <tr>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#C00000">P0</span></td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0" colspan="3">跟进固件 3.1 版本测试,优先解决阻塞项(fw init 命令不可用),关闭 10 个遗留问题</td>
+    </tr>
+    <tr>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#BF8F00">P1</span></td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0" colspan="3">修复 #413 回归脚本报错,跑完 P99 latency 全量回归,关闭 #412</td>
+    </tr>
+  </tbody>
+</table>
+```
 
 **格式约束**:
 
-- 序号从 1 开始, 连续整数
-- 优先级只用 **P0 / P1 / P2** (不用 P3, 不用高/中/低)
-- "工作计划" 列是**完整的一句话**, 不拆子条目 (与"本周总结"不同)
+- 每条计划 = 表格里一行 `<tr>`, **两列: 优先级 / 工作计划**
+- **"工作计划"单元格用 `colspan="3"`** 跨过本周总结表的后三列, 第一列宽 `10%`、第二列宽 `90%`, 与本周总结表**表头列边界对齐**
+- 优先级写在第一列, 只用 P0 / P1 / P2 (不用 P3, 不用高/中/低), 按级别着色: P0 `#C00000` / P1 `#BF8F00` / P2 `#7F7F7F`
+- 样式与本周总结表一致: 浅蓝表头 `#D9E2F3` / 细灰边框 `#D0D0D0` / 白底数据行 `#FFFFFF`
+- "工作计划" 是**完整的一句话**, 不拆子条目, **不加序号** (与本周总结不同)
 - 必要时**可以保留版本号 / issue 号 / 文档版本**这些 ID
 - 必要时可以**保留"上周 X%"这种进度引用**, 体现延续
-- 不带日期 (跟本周总结的"三列不带日期"规则一致)
-- 风险点列在"下周计划"表里**不存在** (下周是计划, 不是已经发生的事)
+- 不带日期 (跟本周总结的"正文不带日期"规则一致)
+- 本周总结里的"风险点"在"下周计划"里**不存在** (下周是计划, 不是已经发生的事)

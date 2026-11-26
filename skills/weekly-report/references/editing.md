@@ -30,7 +30,7 @@ Ask for the target date first if not given. Then proceed as above against the re
 
 ## Regenerate report ("再写一次")
 
-If a `.xlsx` already exists at the target path, back it up to `.bak` first, then regenerate. Never overwrite silently.
+If a `.md` report already exists at the target path, back it up to `.bak` first, then regenerate. Never overwrite silently.
 
 ## Undo edit ("撤销修改")
 

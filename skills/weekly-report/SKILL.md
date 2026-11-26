@@ -1,23 +1,26 @@
 ---
 name: weekly-report
 description: >-
-  Log work entries to a weekly Markdown journal and produce a styled Excel
-  weekly report on demand. Triggers: 记一笔, 写周报, 出周报, 把昨天那条
+  Log work entries to a weekly Markdown journal and produce a copy-ready
+  Markdown weekly report on demand. Triggers: 记一笔, 写周报, 出周报, 把昨天那条
   改成..., delete/edit requests. Author is an SSD test engineer; polish
   professionally but never fabricate. Default data root is
   ~/Documents/WeeklyNotes/, with two subdirs: notes/ and reports/ (no logs/,
-  no HTML output). The user can switch the per-session data root in-chat with
+  no HTML file output). The user can switch the per-session data root in-chat with
   phrases like 用 [path] 当根目录 or 切回默认, supporting arbitrary paths
   such as an Obsidian vault at
-  /Users/jarvs/Documents/obsidian-notes/WeeklyNotes. Primary output: a
-  styled .xlsx under the current session root reports/ directory.
+  /Users/jarvs/Documents/obsidian-notes/WeeklyNotes. Primary output: a single
+  .md report under the current session root reports/ directory — no xlsx; the
+  report body is styled HTML tables (light-blue header, thin grey borders,
+  white data rows) and the headings carry a color accent, so the md looks like
+  the company report and the text can still be copied and sent as-is.
 ---
 
 # Weekly Report
 
 ## Overview
 
-Log short work activities into a per-week Markdown journal, then compile the journal into a styled `.xlsx` weekly report on demand. Two product surfaces: a passive logger (every message is checked) and an active generator (triggered by "写周报" / "generate weekly report").
+Log short work activities into a per-week Markdown journal, then compile the journal into a single Markdown weekly report on demand. Two product surfaces: a passive logger (every message is checked) and an active generator (triggered by "写周报" / "generate weekly report").
 
 ## 会话开场 · 确认数据根 (新会话第一件事)
 
@@ -45,7 +48,7 @@ Log short work activities into a per-week Markdown journal, then compile the jou
 | 场景 | 用户第一句 | LLM 走的流程 |
 |---|---|---|
 | 记录工作 | "刚跟硬件组对 X" | logging (分类 → 路由日期 → 追加) |
-| 写周报 | "写周报" | generate (反问日期 → 归并 3-5 类 → 润色 → 用户确认 → xlsx) |
+| 写周报 | "写周报" | generate (反问日期 → 归并 3-5 类 → 润色 → 用户确认 → 写 md) |
 | 编辑/删除 | "把昨天那条 X 改成 Y" / "刚才那条删掉" | editing (搜原文 → 展示 → 确认 → 改) |
 
 要看完整对话示例 (含时间戳、文件路径、回显格式) → 读 `references/example-week.md`.
@@ -91,8 +94,7 @@ Log short work activities into a per-week Markdown journal, then compile the jou
 <root>/
 ├── notes/YYYY-MM-Www.md          # 流水账,每周一个文件,按"## MM/DD 周X"分小节
 └── reports/YYYY-MM-Www/
-    ├── 周报-YYYY-MM-Www.md
-    └── 周报-YYYY-MM-Www.xlsx     # 主输出
+    └── 周报-YYYY-MM-Www.md       # 主输出 (纯 md,正文是带样式的 HTML 表格)
 ```
 
 `scripts/paths.py` 提供 `data_root()` / `notes_dir()` / `reports_dir()` / `ensure_dirs()`,跨平台一致。**会话级覆盖**在 LLM 这一层体现 (LLM 决定读写哪个绝对路径), 脚本本身仍读 `WEEKLY_NOTES_DIR` 环境变量。
@@ -101,12 +103,9 @@ Week boundaries: **Friday → next Thursday** (7 calendar days). The Thursday of
 
 ### Windows 注意事项
 
-- Python 3.8+ (openpyxl 3.x 需要)
-- 装依赖: `pip install openpyxl`
+- 无第三方依赖,纯标准库 (Python 3.8+)
 - 终端: 用 Windows Terminal / PowerShell 7+, 旧版 cmd.exe 中文输出会乱码
-- 路径: `python scripts\generate_xlsx.py 周报.md 周报.xlsx --date 2026-06-18`
-- Excel 字体: `Microsoft YaHei` Windows 自带, 直接可用
-- 锁文件: `.~xxx.xlsx` Excel 编辑时会创建, 关闭后自动消失
+- 写文件用 UTF-8, 原子写 (`.tmp` + `os.rename`)
 
 ## 流水账文件格式 (重要,新会话必读)
 
@@ -202,59 +201,90 @@ Triggered by "写周报" / "出周报" / "生成本周周报" / "generate weekly
    - 上周 ({上周起始} ~ {上周结束}) — for Thursday-evening catch-up
    - 指定日期 (user says YYYY-MM-DD)
 2. Read the previous-Friday week's file for Fri/Sat/Sun and the target week's file for Mon..Thu (cross-year: read two files)
-3. Group entries by work module; merge multi-day items. **Before writing, read `references/merging.md`** — the skill enforces a merge-into-3-to-5-buckets structure: **one Excel row per module, multiple sub-items inside that row numbered `1) 2) 3)` (only when ≥2 sub-items) and separated by `<br>`; the content / progress / risk columns must contain no in-cell dates**. Bucket names are LLM-chosen based on what the user actually worked on that week. Do not reuse a fixed taxonomy across weeks if the work has shifted.
+3. Group entries by work module; merge multi-day items. **Before writing, read `references/merging.md`** — the skill enforces a merge-into-3-to-5-buckets structure: **one table row per module** (module name in column 1, merged work items in column 2 separated by `<br>`), styled HTML tables (light-blue header `#D9E2F3`, thin grey borders `#D0D0D0`, white data rows `#FFFFFF`), no Markdown pipe tables, and no in-body dates. Column names are LLM-chosen based on what the user actually worked on that week. Do not reuse a fixed taxonomy across weeks if the work has shifted.
 4. **Polish content per `references/polish-rules.md`**: rewrite raw 流水账 entries into professional SSD-test-engineer language. Use the domain glossary; light / medium / heavy polish by entry density. **Never invent facts** — keep issue / PR / version numbers verbatim; do not flip "进行中" to "已完成".
 5. **Build next-week plan per `references/next-week-plan.md`**: infer from current-week progress and deadlines, then **show the draft to the user and wait for confirmation** before writing to MD. Default is to show 3~7 items with P0/P1/P2 priorities. Do not write the plan to disk without the user responding.
-6. Write intermediate `周报-YYYY-MM-Www.md` to `reports/.../`. **必须**严格按下面模板, 含两个 H2 小标题, 跟 xlsx sheet 标题对齐:
+6. Write `周报-YYYY-MM-Www.md` to `reports/YYYY-MM-Www/`. **必须**严格按下面模板, 两个 H2 小标题不可省略:
 
 ```markdown
-# 周报 - 2026 第 X 周 (M/D ~ M/D)
+# <span style="color:#1F4E79">周报 - 2026 第 X 周 (M/D ~ M/D)</span>
 
-> 生成于 YYYY-MM-DD HH:MM · 本周工作日 N 天
+## <span style="color:#2E75B6">本周工作总结 (M/D ~ M/D)</span>
 
-## 本周工作总结 (M/D ~ M/D)
+<table style="table-layout:fixed;width:100%">
+  <thead>
+    <tr>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;white-space:nowrap;width:10%">工作模块</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:35%">工作内容与成果</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:26%">完成进度</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:29%">风险点</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#1F4E79">工作模块名</span></td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0">1. 合并后的工作内容,一句话一件事<br>2. 另一条合并后的工作内容</td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0">进行中</td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0">等开发定位 #412 根因</td>
+    </tr>
+  </tbody>
+</table>
 
-| 序号 | 工作模块 | 工作内容与成果 | 完成进度 | 风险点 |
-|---|---|---|---|---|
-| 1 | ... | ... | ... | ... |
+## <span style="color:#2E75B6">下周工作计划 (M/D ~ M/D)</span>
 
-## 下周工作计划 (M/D ~ M/D)
-
-| 序号 | 优先级 | 工作计划 |
-|---|---|---|
-| 1 | P0 | ... |
+<table style="table-layout:fixed;width:100%">
+  <thead>
+    <tr>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;white-space:nowrap;width:10%">优先级</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:90%" colspan="3">工作计划</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#C00000">P0</span></td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0" colspan="3">推进 BIB_V1.4.3 154 转测适配,继续 bics8 兼容性测试</td>
+    </tr>
+  </tbody>
+</table>
 ```
 
-- 两个 H2 小标题 (`## 本周工作总结` / `## 下周工作计划`) **不可省略**, 跟 xlsx 的 sheet 标题行对应
-- 日期范围 (M/D ~ M/D) 跟 xlsx 标题行的 `(YYYY.M.D ~ D)` 完全一致
-- 表格格式严格按 `references/merging.md` "表格输出格式" 一节 (5 列 / 3 列, `<br>` 换行, 无 in-cell 日期)
-7. Run `scripts/generate_xlsx.py --date {thursday}` → `.xlsx` (primary deliverable)
-8. Print: report directory path + first 3 lines of the Excel preview
+- 两个 H2 小标题 (`## 本周工作总结` / `## 下周工作计划`) **不可省略**
+- **不写 "生成于 ..." 元信息行**: 标题下面直接进正文
+- **正文用带样式的 HTML `<table>`** (还原 Excel: 浅蓝表头 `#D9E2F3` / 细灰边框 `#D0D0D0` / 白底数据行 `#FFFFFF`), 不用 Markdown 管道表格
+- **两个表列宽对齐**: 本周表 10%/35%/26%/29%, 下周表第一列 10% + 工作计划 `colspan="3"` 占 90%
+- **工作内容要有序号**: 每条内容前加 `1.` `2.` `3.`, 用 `<br>` 分隔
+- **总结区数据行背景保持白色**: 不写灰底 / 蓝底 / 渐变
+- **不要多余字体**: 不写 `font-family` / `font-size`, 只有表头可以 `font-weight:bold`
+- 结构细节见 `references/style-spec.md`, 归并规则见 `references/merging.md`
+7. Run `python scripts/check_report.py <md path>` → 校验结构 (标题齐全 / 两个 HTML 表格齐全 / 数据行白底 / 无多余字体 / 无管道表格). 报错就按提示改完再校验
+8. Run `python scripts/check_report.py <md path> --plain` → 打印**去掉全部标签、表格转成可读文本的纯文本周报**, 连同报告路径一起回显, 供用户直接复制发送
 
 ## Quick workflow — edit or delete
 
 See `references/editing.md`. Always show the original entry and require confirmation before mutating.
 
-## Output style (.xlsx)
+## Output style (.md)
 
-5-column "本周总结" + 3-column "下周计划". Light-blue theme per `references/style-spec.md`. Risk column stays empty when none; never write "无".
+纯 Markdown + 内联样式的 HTML 表格. 结构 = H1 标题 + 两个 H2 章节, 每个章节一个带样式的 `<table>` (浅蓝表头 / 细灰边框 / 白底数据行).
+
+颜色出现在: H1/H2 标题文字, 表格第一列文字. 表格**总结区数据行背景保持白色** `#FFFFFF` — 不写灰底 / 蓝底 / 渐变, 也不写 `font-family` / `font-size` 等多余字体标记.
+
+配色与细则见 `references/style-spec.md`. 风险没有就留空单元格 (不写"无").
+
+**可复制发送**: 单元格内容必须是纯文本, 不要在正文里留 `<div>` / `<img>` 等标签; 需要一份不带任何标签的纯文本周报时跑 `python scripts/check_report.py <md path> --plain`, 直接复制它的输出.
 
 ## Dependencies
 
-Required Python packages (check at session start):
+无第三方依赖, 只用 Python 标准库。
 
 ```bash
-python3 -c "import openpyxl" || pip3 install --user openpyxl
+python3 scripts/check_report.py <md path>   # 结构校验
 ```
-
-If `openpyxl` is missing, abort the xlsx step and tell the user the install command. Do not proceed with a half-built report.
 
 ## Failure handling
 
 - **Existing report at same path** → **必须主动问用户**: "检测到已有周报 (路径 X), 要 (1) 覆盖 (2) 备份为 .bak 后覆盖 (3) 取消?" . Never silently overwrite. 不要替用户决定。
-- **Excel 锁文件** (`.~xxx.xlsx`) → 提示 "另一个 Excel 在编辑这个文件, 关掉后重试", 不写入。脚本本身不主动处理锁文件 (要 Codex 检查)
-- **重生成 ("再写一次")** → 旧版自动备份为 `.bak` (脚本可加, 或 Codex 自己 mv)
-- **Excel lock file** (`.~xxx.xlsx`) → warn and wait; do not write.
+- **重生成 ("再写一次")** → 旧版自动备份为 `.bak` 再写
 - **Empty week** (no entries) → ask: "本周没记任何东西,确认要出空周报吗?" If confirmed, produce a stub with header + empty plan section.
 - **Cross-year week** (e.g. W52 → W01) → read both source files; show full year in title.
 - **Disk full / permission denied** → echo original input back so the user does not lose it.
@@ -263,7 +293,7 @@ If `openpyxl` is missing, abort the xlsx step and tell the user the install comm
 
 - No external integrations (no Feishu / Jira / Git auto-fetch)
 - No scheduling, reminders, or wakeups
-- Does not email anything (only generates copy/attach-ready files)
+- Does not email anything (only generates copy-ready files)
 - Does not touch anything outside the **current session root** (default `~/Documents/WeeklyNotes/`, or whatever path the user set with `用 <路径> 当根目录`)
 
 ## 用户角色与润色边界
@@ -287,5 +317,5 @@ LLM 在生成周报时**默认从 SSD 测试工程师的专业视角出发**, �
 | 写下周计划前 | `references/next-week-plan.md` | 推断 + **强制用户确认** |
 | 改 / 删历史 entry | `references/editing.md` | 搜原文 / 确认 / 改 |
 | 记录前分类 | `references/content-classifier.md` | A~H 8 类内容判断 |
-| 调 Excel 样式 | `references/style-spec.md` | 颜色 / 字体 / 合并 / 列宽 |
+| 调 Markdown 样式 | `references/style-spec.md` | 标题配色 / 层级 / 白底正文 / 禁止项 |
 | 调脚本 / 跨平台 | `references/scripts.md` | CLI / 入参 / 输出 / 平台差异 |

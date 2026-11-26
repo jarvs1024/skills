@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""smoke test: 用一份合成 MD 跑 xlsx pipeline。
+"""smoke test: 合成一份周报 md, 跑 check_report 结构校验。
+
 跑不通则 exit 1, 跑通则列出关键断言结果。
-可以在 CI 或 pre-commit 里跑, 不依赖外部硬件。
+不依赖外部硬件, 只用标准库。
 
 注意: 这是**测试脚本**, 不是产线代码。正常运行 skill 不需要执行它。
-仅在改完 parse_md / 列宽算法 / generate_xlsx 后跑一次, 确认无回归。
+仅在改完 check_report.py / 样式规范后跑一次, 确认无回归。
 """
 import sys
-import os
 import pathlib
 import tempfile
 import traceback
 
-# Windows 终端
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -20,12 +19,11 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-# 让 import 找到 sibling scripts
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-# 动态导入 (避免在 skill 安装路径无 __init__.py 时 import 失败)
 import importlib.util
+
 
 def _load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -33,40 +31,100 @@ def _load(name, path):
     spec.loader.exec_module(mod)
     return mod
 
-gen_mod = _load("generate_xlsx", SCRIPTS_DIR / "generate_xlsx.py")
 
-# 合成 MD, 覆盖关键场景:
-# - 多个工作模块, 每个模块多条子内容 (<br>)
-# - 单条子内容 (不编号)
-# - 含 <br> 换行
-# - 含 issue / 版本号
-# - 含空行/空表格
-SAMPLE_MD = """# 周报 (2026-06-W25)
+chk = _load("check_report", SCRIPTS_DIR / "check_report.py")
 
-> 生成于 2026-06-19 23:30 · 本周工作日 5 天
+GOOD_MD = """# <span style="color:#1F4E79">周报 - 2026 第 25 周 (6/12 ~ 6/18)</span>
 
-## 本周工作总结
+## <span style="color:#2E75B6">本周工作总结 (6/12 ~ 6/18)</span>
 
-| 序号 | 工作模块 | 工作内容与成果 | 完成进度 | 风险点 |
-|---|---|---|---|---|
-| 1 | SSD 老化与回归 | 1) 写 fio 随机写 latency 脚本,支持顺序/随机/混合三种负载<br>2) 跑 3 块样品 P99 latency 回归,发现 2 个异常值;提 issue #412、#413<br>3) 老化机 #7 升级 FW 完成后回归通过<br>4) 跟硬件组对 FW trim 状态机问题 | 进行中 | 等开发定位 #412 根因 |
-| 2 | 研发协作 | review 小李 PR #218,提 4 条建议(变量命名、异常处理等) | 已完成 |  |
-| 3 | 准入准出文档 | 推进《老化准入准出》v0.3 起草,补全异常场景清单 | 进行中 |  |
+<table style="table-layout:fixed;width:100%">
+  <thead>
+    <tr>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;white-space:nowrap;width:10%">工作模块</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:35%">工作内容与成果</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:26%">完成进度</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:29%">风险点</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#1F4E79">SSD 老化与回归</span></td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0">1. 编写 fio 随机写 latency 脚本,支持顺序/随机/混合三种负载<br>2. 完成 3 块样品 P99 latency 回归,发现 2 个异常值,提 issue #412、#413</td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0">进行中</td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0">等开发定位 #412 根因</td>
+    </tr>
+  </tbody>
+</table>
 
-## 下周工作计划
+## <span style="color:#2E75B6">下周工作计划 (6/19 ~ 6/25)</span>
 
-| 序号 | 优先级 | 工作计划 |
-|---|---|---|
-| 1 | P0 | 推进 BIB_V1.4.3 154 转测适配,继续 bics8 兼容性测试 |
-| 2 | P1 | 修复 #413 回归脚本报错,跑完 P99 latency 全量回归 |
+<table style="table-layout:fixed;width:100%">
+  <thead>
+    <tr>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;white-space:nowrap;width:10%">优先级</th>
+      <th style="background-color:#D9E2F3;border:1px solid #D0D0D0;font-weight:bold;text-align:center;width:90%" colspan="3">工作计划</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#C00000">P0</span></td>
+      <td style="background-color:#FFFFFF;border:1px solid #D0D0D0" colspan="3">推进 BIB_V1.4.3 154 转测适配,继续 bics8 兼容性测试</td>
+    </tr>
+  </tbody>
+</table>
 """
 
-def assert_eq(actual, expected, label):
-    if actual != expected:
-        print(f"  [FAIL] {label}: 期望 {expected!r}, 实际 {actual!r}")
-        return False
-    print(f"  [OK]   {label}")
-    return True
+PIPE_TABLE_MD = """# <span style="color:#1F4E79">周报 - 2026 第 25 周 (6/12 ~ 6/18)</span>
+
+## <span style="color:#2E75B6">本周工作总结 (6/12 ~ 6/18)</span>
+
+| 序号 | 工作模块 | 完成进度 |
+|---|---|---|
+| 1 | SSD 老化 | 进行中 |
+
+## <span style="color:#2E75B6">下周工作计划 (6/19 ~ 6/25)</span>
+
+- P0 计划
+"""
+
+META_LINE_MD = GOOD_MD.replace(
+    '## <span style="color:#2E75B6">本周工作总结 (6/12 ~ 6/18)</span>',
+    '> 生成于 2026-06-18 22:30 · 本周工作日 5 天\n\n## <span style="color:#2E75B6">本周工作总结 (6/12 ~ 6/18)</span>',
+)
+
+FONT_MD = GOOD_MD.replace(
+    'font-weight:bold;text-align:center;width:35%">工作内容与成果',
+    'font-size:12px;font-weight:bold;text-align:center;width:35%">工作内容与成果',
+)
+
+GREY_ROW_MD = GOOD_MD.replace(
+    '<td style="background-color:#FFFFFF;border:1px solid #D0D0D0">进行中</td>',
+    '<td style="background-color:#F2F2F2;border:1px solid #D0D0D0">进行中</td>',
+)
+
+COLOR_IN_BODY_MD = GOOD_MD.replace(
+    '<td style="background-color:#FFFFFF;border:1px solid #D0D0D0">进行中</td>',
+    '<td style="background-color:#FFFFFF;border:1px solid #D0D0D0"><span style="color:#C00000">进行中</span></td>',
+)
+
+RISK_NONE_MD = GOOD_MD.replace(
+    '<td style="background-color:#FFFFFF;border:1px solid #D0D0D0">等开发定位 #412 根因</td>',
+    '<td style="background-color:#FFFFFF;border:1px solid #D0D0D0">无</td>',
+)
+
+NO_NUMBER_MD = GOOD_MD.replace(
+    '1. 编写 fio 随机写 latency 脚本,支持顺序/随机/混合三种负载<br>2. 完成 3 块样品',
+    '编写 fio 随机写 latency 脚本,支持顺序/随机/混合三种负载<br>完成 3 块样品',
+)
+
+WIDTH_MISMATCH_MD = GOOD_MD.replace(
+    'text-align:center;width:90%" colspan="3">工作计划',
+    'text-align:center;width:50%" colspan="3">工作计划',
+)
+
+NO_COLSPAN_MD = GOOD_MD.replace(' colspan="3"', '')
+
 
 def assert_true(cond, label):
     if not cond:
@@ -75,98 +133,135 @@ def assert_true(cond, label):
     print(f"  [OK]   {label}")
     return True
 
+
 def main():
     print("=" * 60)
     print("weekly-report smoke test")
     print("=" * 60)
     passed = 0
     failed = 0
-    # --- 1. parse_md ---
-    print("\n[1] parse_md")
+
     try:
+        print("\n[1] 合法 md 应通过")
+        problems = chk.check(GOOD_MD)
+        if assert_true(not problems, f"合法 md 无问题 (实际 {problems})"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[2] Markdown 管道表格应被拒")
+        problems = chk.check(PIPE_TABLE_MD)
+        if assert_true(any("管道表格" in p for p in problems), "检出 Markdown 管道表格"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[3] 生成于元信息行应被拒")
+        problems = chk.check(META_LINE_MD)
+        if assert_true(any("生成于" in p for p in problems), "检出生成于元信息行"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[4] font-size 应被拒")
+        problems = chk.check(FONT_MD)
+        if assert_true(any("font-size" in p for p in problems), "检出多余字体 font-size"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[5] 非白底数据行应被拒")
+        problems = chk.check(GREY_ROW_MD)
+        if assert_true(any("白底" in p for p in problems), "检出灰底数据行"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[6] 非首列着色应被拒")
+        problems = chk.check(COLOR_IN_BODY_MD)
+        if assert_true(any("只允许出现在第一列" in p for p in problems), "检出非首列着色"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[7] 风险点写'无'应被拒")
+        problems = chk.check(RISK_NONE_MD)
+        if assert_true(any("风险点留空" in p for p in problems), "检出风险点写'无'"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[8] 工作内容缺序号应被拒")
+        problems = chk.check(NO_NUMBER_MD)
+        if assert_true(any("缺少序号" in p for p in problems), "检出工作内容缺序号"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[9] 两表列宽不一致应被拒")
+        problems = chk.check(WIDTH_MISMATCH_MD)
+        if assert_true(any("宽度" in p for p in problems), "检出列宽不一致"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[10] 下周表缺 colspan 应被拒")
+        problems = chk.check(NO_COLSPAN_MD)
+        if assert_true(any("colspan" in p for p in problems), "检出缺 colspan"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[11] 缺 H2 应被拒")
+        problems = chk.check("# 标题\n\n- 内容\n")
+        if assert_true(any("H2" in p for p in problems), "检出缺失的 H2"):
+            passed += 1
+        else:
+            failed += 1
+
+        print("\n[12] 端到端: 写文件 + 跑 main()")
         with tempfile.TemporaryDirectory() as tmp:
-            md_path = pathlib.Path(tmp) / "sample.md"
-            md_path.write_text(SAMPLE_MD, encoding="utf-8")
-            meta, tables = gen_mod.parse_md(md_path)
-            if assert_true(len(tables) == 2, "解析出 2 个表"):
+            md_path = pathlib.Path(tmp) / "周报-2026-06-W25.md"
+            md_path.write_text(GOOD_MD, encoding="utf-8")
+            sys.argv = ["check_report.py", str(md_path)]
+            if assert_true(chk.main() == 0, "check_report.main() 返回 0"):
                 passed += 1
             else:
                 failed += 1
-            if assert_true("生成于" in meta, "meta 包含 '生成于'"):
-                passed += 1
-            else:
-                failed += 1
-            # 新增: md 必须含两个 H2 小标题, 跟 xlsx sheet 标题对齐
-            raw_md = md_path.read_text(encoding="utf-8")
-            if assert_true("## 本周工作总结" in raw_md, "md 含 ## 本周工作总结 小标题"):
-                passed += 1
-            else:
-                failed += 1
-            if assert_true("## 下周工作计划" in raw_md, "md 含 ## 下周工作计划 小标题"):
-                passed += 1
-            else:
-                failed += 1
-            header, body = tables[0]
-            if assert_eq(len(header), 5, "summary header 列数 = 5"):
-                passed += 1
-            else:
-                failed += 1
-            if assert_eq(len(body), 3, "summary body 行数 = 3"):
-                passed += 1
-            else:
-                failed += 1
-            # 关键断言: <br> 已转 \n
-            cell_c = body[0][2]
-            if assert_true("\n" in cell_c, "<br> 已被 parse_md 转成 \\n"):
-                passed += 1
-            else:
-                failed += 1
-            if assert_true("<br>" not in cell_c, "cell 中无残留 <br>"):
-                passed += 1
-            else:
-                failed += 1
-            if assert_eq(cell_c.count("\n"), 3, "4 条子条目 = 3 个 \\n"):
-                passed += 1
-            else:
-                failed += 1
-            # --- 2. md_to_xlsx ---
-            print("\n[2] md_to_xlsx")
-            xlsx_path = pathlib.Path(tmp) / "sample.xlsx"
-            gen_mod.md_to_xlsx(md_path, xlsx_path, today=__import__("datetime").date(2026, 6, 18))
-            if assert_true(xlsx_path.exists(), "xlsx 文件已生成"):
-                passed += 1
-            else:
-                failed += 1
-            # 验证 xlsx 内容
-            from openpyxl import load_workbook
-            wb = load_workbook(xlsx_path)
-            ws = wb.active
-            # 行 4 是第一条数据 (meta=1, title=2, header=3, data=4)
-            cell = ws.cell(4, 3).value or ""
-            if assert_true("\n" in cell, "xlsx cell 含真换行"):
-                passed += 1
-            else:
-                failed += 1
-            if assert_true("<br>" not in cell, "xlsx cell 无 <br> 字面量"):
-                passed += 1
-            else:
-                failed += 1
-            # 列宽
-            col_c_width = ws.column_dimensions["C"].width
-            if assert_true(col_c_width and col_c_width > 50, f"工作内容列宽 {col_c_width} > 50"):
-                passed += 1
-            else:
-                failed += 1
-                failed += 1
+
+        print("\n[13] --plain 转成可复制纯文本")
+        plain = chk.to_plain(GOOD_MD)
+        if assert_true("<span" not in plain and "<table" not in plain, "纯文本版无标签"):
+            passed += 1
+        else:
+            failed += 1
+        if assert_true("## 本周工作总结" in plain, "纯文本版保留 H2 标题文字"):
+            passed += 1
+        else:
+            failed += 1
+        if assert_true("1. 编写 fio 随机写 latency 脚本" in plain, "纯文本版保留工作内容与序号"):
+            passed += 1
+        else:
+            failed += 1
+        if assert_true("进度: 进行中" in plain and "风险: 等开发定位 #412 根因" in plain, "纯文本版拆出进度/风险"):
+            passed += 1
+        else:
+            failed += 1
+        if assert_true("P0 推进 BIB_V1.4.3 154 转测适配" in plain, "纯文本版保留计划行"):
+            passed += 1
+        else:
+            failed += 1
     except Exception:
         print("[CRASH]")
         traceback.print_exc()
         failed += 1
+
     print()
     print("=" * 60)
     print(f"通过 {passed} / 失败 {failed}")
     print("=" * 60)
     sys.exit(0 if failed == 0 else 1)
+
 
 if __name__ == "__main__":
     main()
