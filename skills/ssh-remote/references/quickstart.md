@@ -115,6 +115,37 @@ python scripts/ssh_ops.py exec --yes lab-box "echo > /home/workflow/.staging/dum
 
 `--force-cleanup` 跳过白名单检查。
 
+## 跳板机（v4.3 新增）
+
+目标机不可直连、只能从 bastion 跳进去时：
+
+```bash
+# 1. 登记跳板机（本身也是普通主机，可单独 test/exec）
+python scripts/ssh_ops.py session add bastion-65 \
+  --host 10.20.65.25 --user root --password 'BastionPass'
+
+# 2. 登记内网目标并引用跳板机别名
+python scripts/ssh_ops.py session add test-189 \
+  --host 10.20.68.189 --user root --password 'TestPass' \
+  --jump-session bastion-65
+
+# 3. 之后用法不变，连接自动经 bastion 隧道
+python scripts/ssh_ops.py --yes test --session test-189 --trust-host
+python scripts/ssh_ops.py --yes exec --session test-189 "uname -a"
+python scripts/ssh_ops.py --yes upload --session test-189 --local ./a.tgz --remote /tmp/a.tgz
+```
+
+一次性跳板（不写配置）：
+
+```bash
+python scripts/ssh_ops.py --yes test --session test-189 \
+  --jump-host 10.20.65.25 --jump-user root --jump-password 'BastionPass'
+```
+
+- 仅单跳；`session list` 的 `VIA` 列显示每台机器的跳板
+- 首次连接需要对跳板机/目标机 host key 加 `--trust-host`
+- `session add ... --no-jump` 可清除跳板配置
+
 ## 测试
 
 ```bash

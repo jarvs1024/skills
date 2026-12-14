@@ -1,6 +1,6 @@
 ---
 name: ssh-remote
-description: SSH 远程操作 skill — 通过 ~/.config/ssh_remote_config.json 统一管理主机与连接，凭据可明文保存在配置中；支持环境分组约束、主机级只读模式、网络隔离模式（自动拒绝公网操作）。Use when the user wants to SSH to / run commands on / upload or download files from / probe network on a remote Linux host, manage SSH host aliases in a config file, or enforce environment-level constraints (read-only / time window / denied command patterns) on remote operations.
+description: SSH 远程操作 skill — 通过 ~/.config/ssh_remote_config.json 统一管理主机与连接，凭据可明文保存在配置中；支持跳板机（bastion / ProxyJump 单跳）、环境分组约束、主机级只读模式、网络隔离模式（自动拒绝公网操作）。Use when the user wants to SSH to / run commands on / upload or download files from / probe network on a remote Linux host, connect through a jump host or bastion, manage SSH host aliases in a config file, or enforce environment-level constraints (read-only / time window / denied command patterns) on remote operations.
 ---
 
 # ssh-remote
@@ -43,6 +43,27 @@ description: SSH 远程操作 skill — 通过 ~/.config/ssh_remote_config.json 
 
 - **`read-file` 子命令**：AI 通过 skill 读远端文件（绕开 `cat` / `less` 触发 [Data Exfiltration] / [Credential Leakage] 误判）
 - **`container-logs` 子命令**：AI 通过 skill 读 docker logs（绕开 `docker logs` 触发 [Data Exfiltration] 误判）
+
+## v4.3 新增：跳板机（bastion）
+
+- **`jump` 配置块**：主机可声明跳板机，支持 `"jump": "其他别名"` 或内联 `{host, port, user, password, key_file}`
+- **`--jump-session` / `--jump-host` / `--jump-port` / `--jump-user` / `--jump-password` / `--jump-key-file`**：任意子命令可用，CLI 字段级覆盖配置
+- **实现方式**：先连 bastion，再经 `direct-tcpip` 通道连目标（等价 OpenSSH `ProxyJump`），全流程复用现有 test/exec/upload/download/scp-cross 等子命令
+- **安全**：跳板机 host key 走同一 known_hosts + `--trust-host`；`session list` 新增 `VIA` 列，`config show` 遮罩跳板密码
+- **限制**：只支持单跳；目标与跳板机相同/别名自指会直接拒绝
+
+示例：
+
+```bash
+# 登记跳板机与内网目标
+python ssh_ops.py session add bastion-65 --host 10.20.65.25 --user root --password 'BastionPass'
+python ssh_ops.py session add test-189 --host 10.20.68.189 --user root --password 'TestPass' \
+  --jump-session bastion-65
+
+# 之后所有子命令经跳板机访问
+python ssh_ops.py --yes test --session test-189 --trust-host
+python ssh_ops.py --yes exec "uname -a" --session test-189
+```
 
 详见 `references/quickstart.md`。
 
@@ -95,9 +116,36 @@ description: SSH 远程操作 skill — 通过 ~/.config/ssh_remote_config.json 
       "constraints": {"read_only": false},
       "created": "2026-06-30T10:00:00",
       "last_used": "2026-06-30T10:00:00"
+    },
+    "bastion-65": {
+      "host": "10.20.65.25",
+      "port": 22,
+      "user": "root",
+      "password": "BastionPassword",
+      "auth": {"type": "password"},
+      "environment": "test",
+      "label": "跳板机 65",
+      "tags": ["bastion"]
+    },
+    "test-189": {
+      "host": "10.20.68.189",
+      "port": 22,
+      "user": "root",
+      "password": "PlainTextPassword",
+      "auth": {"type": "password"},
+      "environment": "test",
+      "label": "内网测试机 189",
+      "jump": "bastion-65",
+      "tags": ["test"]
     }
   }
 }
+```
+
+`jump` 也可以是内联对象（便于一次性主机，不必单独注册跳板别名）：
+
+```json
+"jump": {"host": "10.20.65.25", "port": 22, "user": "root", "password": "BastionPassword"}
 ```
 
 ## 约束引擎
@@ -274,8 +322,8 @@ ssh-remote 默认在执行结束后清理本次进程产生的临时文件，无
 ## 验证
 
 ```bash
-cd C:/Users/2268/.claude/skills/ssh-remote
+cd <skill_dir>
 python -m pytest scripts/ -v
 ```
 
-期望：路径 / 约束 / 配置 / 超时四类测试全部通过（当前 48 用例）。
+期望：路径 / 约束 / 配置 / 超时 / 跳板机等测试全部通过（当前 194 用例）。

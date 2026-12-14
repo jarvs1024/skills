@@ -14,6 +14,12 @@
 | `--password PASS` | 远端密码，**优先级最高**；配置中已有密码可省略 |
 | `--key-file PATH` | SSH 私钥路径（与 `auth.type=key-file` 配合） |
 | `--no-password-with-key` | 用了 `--key-file` 就不再用密码字段当私钥口令 |
+| `--jump-session ALIAS` | 用配置里另一台主机当跳板机（凭据从该别名取） |
+| `--jump-host HOST` | 跳板机地址（单跳；与 `--jump-user/--jump-password` 等配合） |
+| `--jump-port N` | 跳板机 SSH 端口，默认 22 |
+| `--jump-user USER` | 跳板机用户名 |
+| `--jump-password PASS` | 跳板机密码（不落盘，除非用于 `session add`） |
+| `--jump-key-file PATH` | 跳板机私钥路径 |
 | `--timeout N` | 网络/认证超时，默认 15s |
 | `--trust-host` | 自动信任未知 host key（仅首次连陌生主机） |
 | `--host-key PATH` | 显式指定 known_hosts 文件 |
@@ -57,6 +63,36 @@ python ssh_ops.py --yes scp-cross \
 - `--compress` 启用 zlib 通道压缩
 - `--chunk-size` 流式块大小（默认 1MB）
 - 源是目录会拒（不支持递归）
+
+## 跳板机（v4.3 新增）
+
+单跳 ProxyJump 式登录：先连 bastion，再在该 SSH 连接上开 `direct-tcpip` 通道连目标。
+
+三种写法（优先级：CLI 覆盖配置，字段级合并）：
+
+```bash
+# 1) 目标主机配置里引用另一个别名
+python ssh_ops.py session add test-189 \
+  --host 10.20.68.189 --user root --password 'TestPass' \
+  --jump-session bastion-65
+# 配置落盘：hosts["test-189"].jump = {"session": "bastion-65"}
+
+# 2) 内联跳板机凭据
+python ssh_ops.py session add test-189 \
+  --host 10.20.68.189 --user root --password 'TestPass' \
+  --jump-host 10.20.65.25 --jump-user root --jump-password 'BastionPass'
+
+# 3) 一次性（不落盘），任何子命令都可用
+python ssh_ops.py --yes test --session test-189 \
+  --jump-host 10.20.65.25 --jump-user root --jump-password 'BastionPass'
+```
+
+- CLI 只覆盖显式给出的字段：`--jump-password` 可单独用于覆盖配置里的跳板密码
+- 跳板机 host key 同样受 `--trust-host` / `--insecure` 控制；首次连接加 `--trust-host`
+- `session add ... --no-jump` 清除已有跳板配置；不传任何 `--jump-*` 时保留原配置
+- `session list` 新增 `VIA` 列；`session show` 显示 `jump:`；`config show` 会把跳板密码遮罩为 `***`
+- 只支持单跳（跳板机自身若再配 `jump` 会被忽略）
+- 目标与跳板机解析为同一 `host:port`、或别名指向自身时直接拒绝（退出码 2）
 
 ## 密码读取优先级（高 → 低）
 
@@ -106,8 +142,8 @@ python ssh_ops.py --yes scp-cross \
 
 | 子命令 | 必填 | 说明 |
 | --- | --- | --- |
-| `session add ALIAS` | `--host --user`（可选 `--key-file` / `--password` / `--network-isolated`） | 新建。`--password` 直接写入配置（明文）；`--network-isolated` 把 `constraints.network_isolated` 标记为对应值 |
-| `session list` | - | 表格：alias / user@host:port / env / label / last_used / tags；带 `*` 的是 default |
+| `session add ALIAS` | `--host --user`（可选 `--key-file` / `--password` / `--network-isolated` / `--jump-session` 或 `--jump-host --jump-user --jump-password`） | 新建。`--password` 直接写入配置（明文）；`--network-isolated` 把 `constraints.network_isolated` 标记为对应值；`--jump-*` 写入 `jump` 块，`--no-jump` 清除 |
+| `session list` | - | 表格：alias / user@host:port / via（跳板机）/ env / label / last_used / tags；带 `*` 的是 default |
 | `session show ALIAS` | - | 详细字段（含 password 存在性，但不显示明文） |
 | `session use ALIAS` | - | 设为 default；之后不传 `--session` 时自动用 |
 | `session rm ALIAS` | - | 删除 |

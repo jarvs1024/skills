@@ -1035,11 +1035,17 @@ def _classify_upload_risk(remote: str, mode: str | None):
 
 
 def _format_target(target: dict, op_desc: str) -> str:
+    jump = target.get("jump")
+    jump_line = ""
+    if jump:
+        via = f" (alias '{jump['session']}')" if jump.get("session") else ""
+        jump_line = f"  jump   : {jump['user']}@{jump['host']}:{jump['port']}{via}\n"
     return (
         f"  alias  : {target.get('session') or '-'}\n"
         f"  label  : {target.get('label') or '-'}\n"
         f"  user   : {target['user']}\n"
         f"  host   : {target['host']}:{target['port']}\n"
+        f"{jump_line}"
         f"  auth   : {target.get('key_file') or '(password)'}\n"
         f"  op     : {op_desc}\n"
     )
@@ -1139,6 +1145,128 @@ def _confirm_high_risk(command: str, target: dict, reason: str, level: str, args
 
 
 # --------------------------------------------------------------------------- #
+# Jump host (bastion) resolution
+# --------------------------------------------------------------------------- #
+def _entry_key_file(entry: dict) -> str | None:
+    auth = entry.get("auth") or {}
+    if auth.get("type") == "key-file" and auth.get("path"):
+        return auth["path"]
+    return entry.get("key_file")
+
+
+def _normalize_jump(raw, cfg: dict) -> dict | None:
+    """Normalize a jump spec into {host, port, user, password, key_file, session, label}.
+
+    Accepted forms:
+      - "alias"                     -> credentials from hosts[alias]
+      - {"session": "alias", ...}   -> hosts[alias] as base, explicit keys override
+      - {"host": "...", "user": ..., "password": ...}  -> fully inline
+    """
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        raw = {"session": raw}
+    if not isinstance(raw, dict):
+        sys.stderr.write(f"[ERROR] invalid jump config (want alias string or object): {raw!r}\n")
+        sys.exit(EXIT_USAGE)
+
+    base: dict = {}
+    session = raw.get("session")
+    if session:
+        entry = cfg.get("hosts", {}).get(session)
+        if not entry:
+            sys.stderr.write(
+                f"[ERROR] jump session '{session}' not found. Available: "
+                f"{', '.join(cfg.get('hosts', {}).keys()) or '(none)'}\n"
+            )
+            sys.exit(EXIT_SESSION_NOT_FOUND)
+        base = {
+            "host": entry.get("host"),
+            "port": entry.get("port", 22),
+            "user": entry.get("user"),
+            "password": entry.get("password") or None,
+            "key_file": _entry_key_file(entry),
+            "label": entry.get("label", ""),
+        }
+
+    merged = dict(base)
+    for key in ("host", "port", "user", "password", "key_file", "label"):
+        if raw.get(key) is not None:
+            merged[key] = raw[key]
+    merged.setdefault("port", 22)
+    merged["session"] = session or ""
+    merged["password"] = merged.get("password") or None
+    merged["key_file"] = (
+        str(Path(merged["key_file"]).expanduser()) if merged.get("key_file") else None
+    )
+
+    if not merged.get("host") or not merged.get("user"):
+        sys.stderr.write("[ERROR] jump host needs --jump-host and --jump-user (or --jump-session ALIAS)\n")
+        sys.exit(EXIT_USAGE)
+    if not merged["password"] and not merged["key_file"]:
+        sys.stderr.write("[ERROR] jump host needs --jump-password / --jump-key-file (or a session with credentials)\n")
+        sys.exit(EXIT_USAGE)
+    return merged
+
+
+def _jump_spec_from_args(args) -> dict | None:
+    """Build a jump spec from --jump-* CLI flags; None when no jump flag was given."""
+    session = getattr(args, "jump_session", None)
+    host = getattr(args, "jump_host", None)
+    port = getattr(args, "jump_port", 22)
+    user = getattr(args, "jump_user", None)
+    password = getattr(args, "jump_password", None)
+    key_file = getattr(args, "jump_key_file", None)
+    if not any([session, host, user, password, key_file]) and port == 22:
+        return None
+    spec: dict = {}
+    if session:
+        spec["session"] = session
+    if host:
+        spec["host"] = host
+    if port != 22:
+        spec["port"] = port
+    if user:
+        spec["user"] = user
+    if password:
+        spec["password"] = password
+    if key_file:
+        spec["key_file"] = str(Path(key_file).expanduser())
+    return spec
+
+
+def _merge_jump_spec(configured, from_cli) -> dict | None:
+    """CLI --jump-* flags override the host's configured jump block field-by-field."""
+    if not configured and not from_cli:
+        return None
+    if isinstance(configured, str):
+        configured = {"session": configured}
+    base = dict(configured) if isinstance(configured, dict) else {}
+    if from_cli:
+        base.update(from_cli)
+    return base or None
+
+
+def _jump_summary(entry: dict, cfg: dict) -> str:
+    """One-line jump display for `session list`; tolerant of broken config."""
+    raw = entry.get("jump")
+    if not raw:
+        return "-"
+    if isinstance(raw, str):
+        raw = {"session": raw}
+    if not isinstance(raw, dict):
+        return "?"
+    session = raw.get("session")
+    base = cfg.get("hosts", {}).get(session, {}) if session else {}
+    if session and not base:
+        return f"?@{session}"
+    host = raw.get("host") or base.get("host") or "?"
+    port = raw.get("port") or base.get("port", 22)
+    user = raw.get("user") or base.get("user") or "?"
+    return f"{user}@{host}:{port}"
+
+
+# --------------------------------------------------------------------------- #
 # Target resolution + connection
 # --------------------------------------------------------------------------- #
 def _resolve_target(args) -> dict:
@@ -1193,6 +1321,23 @@ def _resolve_target(args) -> dict:
         sys.stderr.write("[ERROR] need --password 'xxx' or --key-file.\n")
         sys.exit(EXIT_USAGE)
 
+    jump = None
+    session_entry = cfg.get("hosts", {}).get(session_alias, {}) if session_alias else {}
+    jump_raw = _merge_jump_spec(session_entry.get("jump"), _jump_spec_from_args(args))
+    if jump_raw:
+        jump = _normalize_jump(jump_raw, cfg)
+        if jump["host"] == args.host and jump["port"] == args.port:
+            sys.stderr.write(
+                f"[ERROR] jump host {jump['host']}:{jump['port']} is the target itself; "
+                "configure a different bastion.\n"
+            )
+            sys.exit(EXIT_USAGE)
+        if session_alias and jump.get("session") == session_alias:
+            sys.stderr.write(
+                f"[ERROR] host '{session_alias}' cannot use itself as its jump host.\n"
+            )
+            sys.exit(EXIT_USAGE)
+
     return {
         "host": args.host,
         "port": args.port,
@@ -1201,23 +1346,17 @@ def _resolve_target(args) -> dict:
         "password": password,
         "session": getattr(args, "session", None) or "",
         "label": getattr(args, "label", "") or "",
+        "jump": jump,
     }
 
 
-def _build_client(target: dict, args):
-    if paramiko is None:
-        sys.stderr.write("[ERROR] paramiko is required for SSH connections. Run: pip install paramiko\n")
-        sys.exit(EXIT_USAGE)
-
+def _new_ssh_client(args, kh_file: str):
     client = paramiko.SSHClient()
     # Original: paramiko's load_system_host_keys() resolves ~/.ssh/known_hosts
     # via os.path.expanduser, which on Windows + Git Bash (or WSL) can return
     # a *different* file than Path.home()/.ssh. We still call it for compat,
     # then ALSO explicitly load the canonical Path.home()/.ssh/known_hosts
     # so save() below truncates the right file with the right in-memory set.
-    kh_dir = Path.home() / ".ssh"
-    kh_dir.mkdir(parents=True, exist_ok=True)
-    kh_file = str(kh_dir / "known_hosts")
     try:
         client.load_system_host_keys()
     except Exception:
@@ -1228,53 +1367,135 @@ def _build_client(target: dict, args):
         pass
     if args.host_key:
         client.load_host_keys(args.host_key)
-    if getattr(args, "insecure", False):
-        policy = paramiko.AutoAddPolicy()
-        skip_kh_save = True
-    elif args.trust_host:
-        policy = paramiko.AutoAddPolicy()
-        skip_kh_save = False
+    if getattr(args, "insecure", False) or args.trust_host:
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     else:
-        policy = paramiko.RejectPolicy()
-        skip_kh_save = False
-    client.set_missing_host_key_policy(policy)
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    return client
 
+
+def _connect_client(client, *, host, port, user, password, key_file, args,
+                    role: str = "", sock=None) -> None:
     connect_kwargs = dict(
-        hostname=target["host"],
-        port=target["port"],
-        username=target["user"],
+        hostname=host,
+        port=port,
+        username=user,
         timeout=args.timeout,
         allow_agent=False,
         look_for_keys=False,
         banner_timeout=args.timeout,
         auth_timeout=args.timeout,
     )
-    if target["key_file"]:
-        connect_kwargs["key_filename"] = target["key_file"]
-        if target["password"] and not getattr(args, "no_password_with_key", False):
-            connect_kwargs["password"] = target["password"]
-    elif target["password"]:
-        connect_kwargs["password"] = target["password"]
+    if sock is not None:
+        connect_kwargs["sock"] = sock
+    if key_file:
+        connect_kwargs["key_filename"] = key_file
+        if password and not getattr(args, "no_password_with_key", False):
+            connect_kwargs["password"] = password
+    elif password:
+        connect_kwargs["password"] = password
 
+    who = f"{role} {host}:{port}" if role else f"{host}:{port}"
     try:
         client.connect(**connect_kwargs)
-        if args.trust_host and not getattr(args, "insecure", False):
-            # AutoAddPolicy populated client._host_keys with the new entry;
-            # save() re-serializes the entire collection (loaded + new) to
-            # our canonical path, so previously-known hosts are preserved.
-            try:
-                client.get_host_keys().save(kh_file)
-            except OSError as exc:
-                sys.stderr.write(f"[WARN] could not save known_hosts: {exc}\n")
     except paramiko.AuthenticationException:
-        sys.stderr.write("[ERROR] authentication failed\n")
+        sys.stderr.write(f"[ERROR] authentication failed{' for ' + role if role else ''}\n")
         sys.exit(EXIT_AUTH_FAILED)
     except paramiko.SSHException as exc:
-        sys.stderr.write(f"[ERROR] SSH error: {exc}\n")
+        sys.stderr.write(f"[ERROR] {'SSH error' if not role else role + ' SSH error'}: {exc}\n")
+        if "not found in known_hosts" in str(exc):
+            sys.stderr.write("[HINT] pass --trust-host to accept the new host key\n")
         sys.exit(EXIT_SSH_ERROR)
     except OSError as exc:
-        sys.stderr.write(f"[ERROR] connection failed: {exc}\n")
+        sys.stderr.write(f"[ERROR] connection failed ({who}): {exc}\n")
         sys.exit(EXIT_CONNECTION_FAILED)
+
+
+def _save_known_hosts(client, kh_file: str, args) -> None:
+    # AutoAddPolicy populated client._host_keys with the new entry; save()
+    # re-serializes the entire collection (loaded + new), so previously-known
+    # hosts are preserved.
+    if not args.trust_host or getattr(args, "insecure", False):
+        return
+    try:
+        client.get_host_keys().save(kh_file)
+    except OSError as exc:
+        sys.stderr.write(f"[WARN] could not save known_hosts: {exc}\n")
+
+
+def _bind_jump_lifecycle(client, jump_client) -> None:
+    """Keep the bastion connection alive with the target client and close it last."""
+    orig_close = client.close
+
+    def _close_all():
+        try:
+            orig_close()
+        finally:
+            try:
+                jump_client.close()
+            except Exception:
+                pass
+
+    client.close = _close_all
+    client._ssh_remote_jump_client = jump_client
+
+
+def _build_client(target: dict, args):
+    if paramiko is None:
+        sys.stderr.write("[ERROR] paramiko is required for SSH connections. Run: pip install paramiko\n")
+        sys.exit(EXIT_USAGE)
+
+    kh_dir = Path.home() / ".ssh"
+    kh_dir.mkdir(parents=True, exist_ok=True)
+    kh_file = str(kh_dir / "known_hosts")
+
+    jump = target.get("jump")
+    jump_client = None
+    sock = None
+    if jump:
+        jump_client = _new_ssh_client(args, kh_file)
+        _connect_client(
+            jump_client,
+            host=jump["host"], port=jump["port"], user=jump["user"],
+            password=jump.get("password"), key_file=jump.get("key_file"),
+            args=args, role="jump host",
+        )
+        _save_known_hosts(jump_client, kh_file, args)
+        transport = jump_client.get_transport()
+        try:
+            sock = transport.open_channel(
+                "direct-tcpip",
+                (target["host"], target["port"]),
+                ("", 0),
+            )
+        except Exception as exc:
+            jump_client.close()
+            sys.stderr.write(
+                f"[ERROR] could not open channel via jump host "
+                f"{jump['user']}@{jump['host']}:{jump['port']} -> "
+                f"{target['host']}:{target['port']}: {exc}\n"
+            )
+            sys.exit(EXIT_CONNECTION_FAILED if isinstance(exc, OSError) else EXIT_SSH_ERROR)
+
+    client = _new_ssh_client(args, kh_file)
+    try:
+        _connect_client(
+            client,
+            host=target["host"], port=target["port"], user=target["user"],
+            password=target["password"], key_file=target["key_file"],
+            args=args, sock=sock,
+        )
+    except SystemExit:
+        if jump_client is not None:
+            try:
+                jump_client.close()
+            except Exception:
+                pass
+        raise
+
+    _save_known_hosts(client, kh_file, args)
+    if jump_client is not None:
+        _bind_jump_lifecycle(client, jump_client)
     return client
 
 
@@ -1490,6 +1711,11 @@ def cmd_test(args) -> int:
             sys.stdout.write(f"[INFO] host key type={rsa_key.get_name()} fp={fp}\n")
         else:
             sys.stdout.write(f"[OK] connected to {target['host']}:{target['port']}\n")
+        jump = target.get("jump")
+        if jump:
+            sys.stdout.write(
+                f"[INFO] tunnel via jump host {jump['user']}@{jump['host']}:{jump['port']}\n"
+            )
         _run_and_print(
             client,
             "uname -a; echo '---'; cat /etc/os-release 2>/dev/null || true",
@@ -2019,8 +2245,9 @@ def _resolve_target_for(alias: str, cfg: dict) -> dict | None:
         "user": entry.get("user"),
         "label": entry.get("label"),
         "auth": entry.get("auth", {}),
-        "key_file": entry.get("key_file"),
+        "key_file": _entry_key_file(entry),
         "password": entry.get("password"),
+        "jump": _normalize_jump(entry.get("jump"), cfg),
     }
 
 
@@ -2056,18 +2283,22 @@ def _session_list(cfg: dict) -> int:
         [len(f"{h.get('user','?')}@{h.get('host','?')}:{h.get('port',22)}")
          for h in hosts.values()], default=10
     )
+    jump_w = max(
+        [len(_jump_summary(h, cfg)) for h in hosts.values()], default=4
+    )
     sys.stdout.write(
-        f"{'ALIAS':<{name_w}}  {'USER@HOST:PORT':<{host_w}}  "
+        f"{'ALIAS':<{name_w}}  {'USER@HOST:PORT':<{host_w}}  {'VIA':<{jump_w}}  "
         f"ENV  LABEL  LAST_USED  TAGS\n"
     )
     for name, entry in hosts.items():
         marker = "*" if cfg.get("defaults", {}).get("host") == name else " "
         uhp = f"{entry.get('user','?')}@{entry.get('host','?')}:{entry.get('port',22)}"
+        via = _jump_summary(entry, cfg)
         env = entry.get("environment", "") or "-"
         label = (entry.get("label") or "-")[:20]
         tags = ",".join(entry.get("tags") or [])
         sys.stdout.write(
-            f"{marker}{name:<{name_w}}  {uhp:<{host_w}}  "
+            f"{marker}{name:<{name_w}}  {uhp:<{host_w}}  {via:<{jump_w}}  "
             f"{env:<3}  {label:<20}  "
             f"{(entry.get('last_used') or '-'):<19}  {tags}\n"
         )
@@ -2101,7 +2332,18 @@ def _session_add(cfg: dict, args) -> int:
     host_constraints: dict = dict(existing.get("constraints", {}))
     if getattr(args, "network_isolated", None) is not None:
         host_constraints["network_isolated"] = bool(args.network_isolated)
-    cfg.setdefault("hosts", {})[alias] = {
+
+    if getattr(args, "no_jump", False):
+        jump_spec = None
+    else:
+        cli_jump = _jump_spec_from_args(args)
+        if cli_jump:
+            jump_spec = _merge_jump_spec(existing.get("jump"), cli_jump)
+            _normalize_jump(jump_spec, cfg)  # fail fast on bad jump config
+        else:
+            jump_spec = existing.get("jump")
+
+    entry = {
         "host": args.host,
         "port": args.port,
         "user": args.user,
@@ -2114,10 +2356,17 @@ def _session_add(cfg: dict, args) -> int:
         "created": existing.get("created", _now_iso()),
         "last_used": existing.get("last_used", ""),
     }
+    if jump_spec:
+        entry["jump"] = jump_spec
+    cfg.setdefault("hosts", {})[alias] = entry
     if cfg["defaults"]["host"] is None:
         cfg["defaults"]["host"] = alias
     _save_cfg(cfg)
-    sys.stdout.write(f"[OK] saved session '{alias}' -> {args.user}@{args.host}:{args.port}\n")
+    via = ""
+    if jump_spec:
+        probe = _normalize_jump(jump_spec, cfg)
+        via = f" via {probe['user']}@{probe['host']}:{probe['port']}"
+    sys.stdout.write(f"[OK] saved session '{alias}' -> {args.user}@{args.host}:{args.port}{via}\n")
     return EXIT_OK
 
 
@@ -2132,6 +2381,18 @@ def _session_show(cfg: dict, args) -> int:
     sys.stdout.write(f"alias      : {args.name}\n")
     sys.stdout.write(f"user       : {entry.get('user')}\n")
     sys.stdout.write(f"host       : {entry.get('host')}:{entry.get('port',22)}\n")
+    jump = entry.get("jump")
+    if jump:
+        try:
+            resolved = _normalize_jump(jump, cfg)
+            via = f" (alias '{resolved['session']}')" if resolved.get("session") else ""
+            sys.stdout.write(
+                f"jump       : {resolved['user']}@{resolved['host']}:{resolved['port']}{via}\n"
+            )
+        except SystemExit:
+            sys.stdout.write(f"jump       : (invalid config: {jump!r})\n")
+    else:
+        sys.stdout.write("jump       : (none)\n")
     sys.stdout.write(
         f"auth       : {entry.get('auth',{}).get('type')} "
         f"{entry.get('auth',{}).get('path','')}\n"
@@ -2221,6 +2482,9 @@ def cmd_config_show(cfg: dict, _args) -> int:
     for host in display.get("hosts", {}).values():
         if host.get("password"):
             host["password"] = "***"
+        jump = host.get("jump")
+        if isinstance(jump, dict) and jump.get("password"):
+            jump["password"] = "***"
     sys.stdout.write(json.dumps(display, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
     return EXIT_OK
 
@@ -2400,6 +2664,12 @@ def _build_parser() -> argparse.ArgumentParser:
     common.add_argument("--key-file", help="SSH private key path")
     common.add_argument("--no-password-with-key", action="store_true",
                         help="do not use password as key passphrase")
+    common.add_argument("--jump-session", help="alias of a saved host to use as jump/bastion")
+    common.add_argument("--jump-host", help="jump/bastion host or IP (single hop)")
+    common.add_argument("--jump-port", type=int, default=22, help="jump host SSH port (default 22)")
+    common.add_argument("--jump-user", help="jump host username")
+    common.add_argument("--jump-password", help="jump host password")
+    common.add_argument("--jump-key-file", help="jump host SSH private key path")
     common.add_argument("--timeout", type=int, default=15, help="connect/auth timeout")
     common.add_argument("--trust-host", action="store_true",
                         help="auto-trust unknown host key")
@@ -2507,6 +2777,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("name", nargs="?", help="alias")
     sp.add_argument("name2", nargs="?", help="new alias for rename")
     sp.add_argument("--tags", nargs="*", help="tags")
+    sp.add_argument("--no-jump", action="store_true",
+                    help="session add: clear any configured jump host")
     sp.add_argument("--network-isolated", type=_bool_flag, default=None,
                     help="mark this host as network_isolated (true/false)")
     sp.set_defaults(func=cmd_session)
