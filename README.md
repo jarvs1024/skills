@@ -16,7 +16,7 @@
 - [安装](#安装)
 - [可用 skill 列表](#可用-skill-列表)
 - [使用 skill](#使用-skill)
-- [数据目录与覆盖方式 weekly-report](#数据目录与覆盖方式-weekly-report)
+- [数据目录与覆盖方式 dml-weekly-report](#数据目录与覆盖方式-dml-weekly-report)
 - [添加新 skill](#添加新-skill)
 - [升级](#升级)
 - [仓库布局](#仓库布局)
@@ -33,24 +33,24 @@
 # 1. 下载 zip
 curl -L -o /tmp/skills.zip https://github.com/jarvs1024/skills/archive/refs/heads/main.zip
 
-# 2. 解压, 得到 skills-main/skills/{weekly-report,ssh-remote}/
+# 2. 解压, 得到 skills-main/skills/{dml-weekly-report,dml-ssh-remote}/
 unzip /tmp/skills.zip -d /tmp/
 
 # 3. 拷到目标目录 (任选 / 全选, 拷到哪个就用哪个客户端)
 mkdir -p ~/.codex/skills ~/.claude/skills ~/.agents/skills
-for s in weekly-report ssh-remote; do
+for s in dml-weekly-report dml-ssh-remote; do
   cp -R /tmp/skills-main/skills/$s ~/.codex/skills/$s
   cp -R /tmp/skills-main/skills/$s ~/.claude/skills/$s
   cp -R /tmp/skills-main/skills/$s ~/.agents/skills/$s
 done
 
-# 4. 装依赖 (weekly-report -> openpyxl; ssh-remote -> paramiko)
+# 4. 装依赖 (dml-weekly-report -> openpyxl; dml-ssh-remote -> paramiko)
 pip3 install --user openpyxl paramiko
 
 # 5. 验证
-python3 ~/.codex/skills/weekly-report/scripts/smoke_test.py
+python3 ~/.codex/skills/dml-weekly-report/scripts/smoke_test.py
 # 期望: 通过 13 / 失败 0
-python3 -m pytest ~/.codex/skills/ssh-remote/scripts -v
+python3 -m pytest ~/.codex/skills/dml-ssh-remote/scripts -v
 # 期望: 37 passed
 ```
 
@@ -64,7 +64,7 @@ Invoke-WebRequest -Uri "https://github.com/jarvs1024/skills/archive/refs/heads/m
 Expand-Archive -Path "$env:TEMP\skills.zip" -DestinationPath "$env:TEMP\"
 
 # 3. 拷到目标目录 (任选)
-foreach ($s in @('weekly-report','ssh-remote')) {
+foreach ($s in @('dml-weekly-report','dml-ssh-remote')) {
   $src = Join-Path $env:TEMP "skills-main\skills\$s"
   Copy-Item -Recurse $src "$env:USERPROFILE\.codex\skills\$s"
   Copy-Item -Recurse $src "$env:USERPROFILE\.claude\skills\$s"
@@ -75,22 +75,22 @@ foreach ($s in @('weekly-report','ssh-remote')) {
 pip install openpyxl paramiko
 
 # 5. 验证
-python $env:USERPROFILE\.codex\skills\weekly-report\scripts\smoke_test.py
-python -m pytest $env:USERPROFILE\.codex\skills\ssh-remote\scripts -v
+python $env:USERPROFILE\.codex\skills\dml-weekly-report\scripts\smoke_test.py
+python -m pytest $env:USERPROFILE\.codex\skills\dml-ssh-remote\scripts -v
 ```
 
 **完成后**:
 
-- **Codex**: 重启 Codex app / 新开 thread, 新会话里 "Available skills" 会出现 weekly-report 和 ssh-remote, 自动匹配触发
-- **Claude Code**: 重启 / 新开会话, 输入 `/weekly-report` 或 `/ssh-remote` 触发
+- **Codex**: 重启 Codex app / 新开 thread, 新会话里 "Available skills" 会出现 dml-weekly-report 和 dml-ssh-remote, 自动匹配触发
+- **Claude Code**: 重启 / 新开会话, 输入 `/dml-weekly-report` 或 `/dml-ssh-remote` 触发
 - **其它 agent**: 启动时按各自约定加载 `~/.codex/skills/` 或 `~/.claude/skills/` 或 `~/.agents/skills/`
 
 ## 可用 skill 列表
 
 | Skill | 简介 | 主要场景 |
 |---|---|---|
-| [**weekly-report**](skills/weekly-report/) | 周报生成 + 工作流水账, 输出公司风 .xlsx | 每天随手记工作 / 周四一键出周报 / 修改历史记录 |
-| [**ssh-remote**](skills/ssh-remote/) | SSH 远程主机管理: 配置/连接/上传/下载/网络探测 | 在测试服务器执行命令、上传压测包、批量跑脚本、按环境配置只读/时间窗口约束 |
+| [**dml-weekly-report**](skills/dml-weekly-report/) | 周报生成 + 工作流水账, 输出公司风 .xlsx | 每天随手记工作 / 周四一键出周报 / 修改历史记录 |
+| [**dml-ssh-remote**](skills/dml-ssh-remote/) | SSH 远程主机管理: 配置/连接/上传/下载/网络探测 | 在测试服务器执行命令、上传压测包、批量跑脚本、按环境配置只读/时间窗口约束 |
 
 > 后续会持续添加新 skill, 上表会同步更新。
 
@@ -101,33 +101,33 @@ python -m pytest $env:USERPROFILE\.codex\skills\ssh-remote\scripts -v
 
 装好后, **新开客户端会话** 就能用。
 
-### weekly-report 使用示例
+### dml-weekly-report 使用示例
 
 | 你说 (Codex 自动触发) | 你输入 (Claude 手动) | 行为 |
 |---|---|---|
-| "记一笔" / "刚才跟 X 开了个会" | `/weekly-report` + "记一笔 ..." | 追加到本周流水账 |
-| "写周报" / "出周报" | `/weekly-report` + "写周报" | 反问日期 → 读流水账 → 出 .xlsx |
-| "把昨天那条 X 改成 Y" | `/weekly-report` + "改 ..." | 改历史记录 |
-| "刚才那条删掉" | `/weekly-report` + "删 ..." | 删本周最后一条 |
-| "再写一次" | `/weekly-report` + "再写一次" | 重生成, 旧版备份为 .bak |
+| "记一笔" / "刚才跟 X 开了个会" | `/dml-weekly-report` + "记一笔 ..." | 追加到本周流水账 |
+| "写周报" / "出周报" | `/dml-weekly-report` + "写周报" | 反问日期 → 读流水账 → 出 .xlsx |
+| "把昨天那条 X 改成 Y" | `/dml-weekly-report` + "改 ..." | 改历史记录 |
+| "刚才那条删掉" | `/dml-weekly-report` + "删 ..." | 删本周最后一条 |
+| "再写一次" | `/dml-weekly-report` + "再写一次" | 重生成, 旧版备份为 .bak |
 
-详细规则看 [weekly-report/SKILL.md](skills/weekly-report/SKILL.md)。
+详细规则看 [dml-weekly-report/SKILL.md](skills/dml-weekly-report/SKILL.md)。
 
-### ssh-remote 使用示例
+### dml-ssh-remote 使用示例
 
 | 你说 (Codex 自动触发) | 你输入 (Claude 手动) | 行为 |
 |---|---|---|
-| "连到 lab-nvme-01" / "ssh lab-nvme-01" | `/ssh-remote` + "连到 lab-nvme-01" | 连一次 SSH, 打印 host key + uname |
-| "在 lab-nvme-01 上跑 uname -a" | `/ssh-remote` + "在 lab-nvme-01 上跑 uname -a" | 远端 exec 单条命令 |
-| "把 D:\pkg 传到 lab-nvme-01 的 /tmp/" | `/ssh-remote` + "把 ... 传到 ..." | SFTP 上传 (自动 mkdir -p) |
-| "从 lab-nvme-01 拉 /var/log/messages" | `/ssh-remote` + "从 ... 拉 ..." | SFTP 下载 |
-| "查 lab-nvme-01 网络" | `/ssh-remote` + "查 ... 网络" | probe-net, 默认探 github/baidu/pypi |
-| "添加主机 lab-nvme-02, IP 192.168.10.22, 用户 tester" | `/ssh-remote` + "添加主机 ..." | session add 写入配置 |
-| "列出主机" / "导出配置" | `/ssh-remote` + "列出主机" / "导出配置" | session list / config show (密码遮罩) |
+| "连到 lab-nvme-01" / "ssh lab-nvme-01" | `/dml-ssh-remote` + "连到 lab-nvme-01" | 连一次 SSH, 打印 host key + uname |
+| "在 lab-nvme-01 上跑 uname -a" | `/dml-ssh-remote` + "在 lab-nvme-01 上跑 uname -a" | 远端 exec 单条命令 |
+| "把 D:\pkg 传到 lab-nvme-01 的 /tmp/" | `/dml-ssh-remote` + "把 ... 传到 ..." | SFTP 上传 (自动 mkdir -p) |
+| "从 lab-nvme-01 拉 /var/log/messages" | `/dml-ssh-remote` + "从 ... 拉 ..." | SFTP 下载 |
+| "查 lab-nvme-01 网络" | `/dml-ssh-remote` + "查 ... 网络" | probe-net, 默认探 github/baidu/pypi |
+| "添加主机 lab-nvme-02, IP 192.168.10.22, 用户 tester" | `/dml-ssh-remote` + "添加主机 ..." | session add 写入配置 |
+| "列出主机" / "导出配置" | `/dml-ssh-remote` + "列出主机" / "导出配置" | session list / config show (密码遮罩) |
 
-详细参数、退出码、风险模式看 [ssh-remote/SKILL.md](skills/ssh-remote/SKILL.md) 和 [cli-reference.md](skills/ssh-remote/references/cli-reference.md)。
+详细参数、退出码、风险模式看 [dml-ssh-remote/SKILL.md](skills/dml-ssh-remote/SKILL.md) 和 [cli-reference.md](skills/dml-ssh-remote/references/cli-reference.md)。
 
-### 配置与凭据：ssh-remote
+### 配置与凭据：dml-ssh-remote
 
 配置文件按以下优先级解析：
 
@@ -150,11 +150,11 @@ python -m pytest $env:USERPROFILE\.codex\skills\ssh-remote\scripts -v
 | `denied_patterns` | 正则列表, 命令匹配任一即拒绝 (退出码 18) |
 | `require_double_confirm` | 每次 exec 都需一次性 RUN-XXXXXX token |
 
-测试服务器通常在内网隔离, 推荐第一次连上时先 `probe-net`, 然后按 [offline-workflow.md](skills/ssh-remote/references/offline-workflow.md) 走 "本地下载 → 上传 → 远端安装" 套路。
+测试服务器通常在内网隔离, 推荐第一次连上时先 `probe-net`, 然后按 [offline-workflow.md](skills/dml-ssh-remote/references/offline-workflow.md) 走 "本地下载 → 上传 → 远端安装" 套路。
 
-### 数据目录与覆盖方式 weekly-report
+### 数据目录与覆盖方式 dml-weekly-report
 
-`weekly-report` 默认把数据放在平台默认目录:
+`dml-weekly-report` 默认把数据放在平台默认目录:
 
 - **macOS / Linux**: `~/Documents/WeeklyNotes/`
 - **Windows**: `%USERPROFILE%\Documents\WeeklyNotes\` (即 `C:\Users\<用户>\Documents\WeeklyNotes\`)
@@ -264,7 +264,7 @@ $env:WEEKLY_NOTES_DIR = "C:\Users\<用户>\Documents\obsidian-notes\WeeklyNotes"
 5. commit + push 到 main 分支
 6. 在本 README 的"可用 skill 列表"加一行
 
-参考 [weekly-report](skills/weekly-report/) 看完整结构。
+参考 [dml-weekly-report](skills/dml-weekly-report/) 看完整结构。
 
 
 ## 升级
@@ -273,7 +273,7 @@ $env:WEEKLY_NOTES_DIR = "C:\Users\<用户>\Documents\obsidian-notes\WeeklyNotes"
 
 > **开发者 (可选)**: 想 `git pull` 升级可以这样:
 > ```bash
-> cd <目标 skill 目录>     # 例: ~/.claude/skills/weekly-report
+> cd <目标 skill 目录>     # 例: ~/.claude/skills/dml-weekly-report
 > git init -b main
 > git remote add origin https://github.com/jarvs1024/skills.git
 > git pull origin main --rebase
@@ -287,12 +287,12 @@ $env:WEEKLY_NOTES_DIR = "C:\Users\<用户>\Documents\obsidian-notes\WeeklyNotes"
 ├── README.md                       # 本文件
 ├── .gitignore                      # 排除 __pycache__/ 等
 └── skills/
-    ├── weekly-report/              # weekly-report skill (Codex + Claude 通用)
+    ├── dml-weekly-report/              # dml-weekly-report skill (Codex + Claude 通用)
     │   ├── SKILL.md
     │   ├── agents/openai.yaml
     │   ├── references/
     │   └── scripts/
-    └── ssh-remote/                 # ssh-remote skill (Codex + Claude 通用)
+    └── dml-ssh-remote/                 # dml-ssh-remote skill (Codex + Claude 通用)
         ├── SKILL.md
         ├── agents/openai.yaml
         ├── references/
@@ -308,8 +308,8 @@ $env:WEEKLY_NOTES_DIR = "C:\Users\<用户>\Documents\obsidian-notes\WeeklyNotes"
 
 | Skill | Python 包 | 命令 |
 |---|---|---|
-| weekly-report | `openpyxl` | `pip3 install --user openpyxl` |
-| ssh-remote | `paramiko` (含传递依赖 `cryptography`) | `pip3 install --user paramiko` |
+| dml-weekly-report | `openpyxl` | `pip3 install --user openpyxl` |
+| dml-ssh-remote | `paramiko` (含传递依赖 `cryptography`) | `pip3 install --user paramiko` |
 
 ## 许可
 
