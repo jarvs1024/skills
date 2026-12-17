@@ -184,13 +184,13 @@ Week boundaries: **Friday → next Thursday** (7 calendar days). The Thursday of
 
 ## Quick workflow — log a work entry
 
-1. Parse the message into 1..N entries (split on `。`, `\n`, or "上午/下午" boundaries)
+1. Parse the message into 1..N entries per `references/logging.md` "Parse the message" (strip 引导语; split on 序号标记 `1、`/`1.`、`。`, `；` when separating items, `\n`, "上午/下午")
 2. Classify each entry per `references/content-classifier.md` (work / non-work / mixed / too long / too short / duplicate)
-3. Resolve the target **date** — look for "昨天 / 今天 / 上周五 / YYYY-MM-DD". If explicit date > 7 days from today, ask "要记到 N 月 N 日(超过本周),记到对应周吗?"
+3. Resolve the target **date** — look for "昨天 / 今天 / 上周五 / YYYY-MM-DD". If explicit date > 7 days from today, ask "要记到 N 月 N 日(超过本周),记到对应周吗?" 补记历史的时间戳规则见 `references/logging.md` "Resolve the target date"
 4. Compute the ISO week filename: `YYYY-MM-Www.md`
 5. Read the file (or initialize if missing); append under `## MM/DD 周X`; atomic write via `.tmp` + `rename`
 6. Echo: `📒 已记 N 条 → <当前会话根>/notes/YYYY-MM-Www.md` (例如 Obsidian 模式: `/Users/jarvs/Documents/obsidian-notes/WeeklyNotes/notes/...`)
-7. After logging, run the **post-log follow-up** from `references/logging.md`
+7. After logging, run the **post-log follow-up** (含**跨条目状态继承检查**: 新条目若推进/覆盖了同主题旧条目的进度/风险, 回显提示并等确认后再改旧条目) from `references/logging.md`
 
 ## Quick workflow — generate weekly report
 
@@ -202,7 +202,7 @@ Triggered by "写周报" / "出周报" / "生成本周周报" / "generate weekly
    - 指定日期 (user says YYYY-MM-DD)
 2. Read the previous-Friday week's file for Fri/Sat/Sun and the target week's file for Mon..Thu (cross-year: read two files)
 3. Group entries by work module; merge multi-day items. **Before writing, read `references/merging.md`** — the skill enforces a merge-into-3-to-5-buckets structure: **one table row per module** (module name in column 1, merged work items in column 2 separated by `<br>`), styled HTML tables (light-blue header `#D9E2F3`, thin grey borders `#D0D0D0`, white data rows `#FFFFFF`), no Markdown pipe tables, and no in-body dates. Column names are LLM-chosen based on what the user actually worked on that week. Do not reuse a fixed taxonomy across weeks if the work has shifted.
-4. **Polish content per `references/polish-rules.md`**: rewrite raw 流水账 entries into professional SSD-test-engineer language. Use the domain glossary; light / medium / heavy polish by entry density. **Never invent facts** — keep issue / PR / version numbers verbatim; do not flip "进行中" to "已完成".
+4. **Polish content per `references/polish-rules.md`**: rewrite raw 流水账 entries into professional SSD-test-engineer language. Use the domain glossary; light / medium / heavy polish by entry density. **Never invent facts** — keep issue / PR / version numbers verbatim; do not flip "进行中" to "已完成". **同一模块跨日的同一主题先过时间线**: 线性演进 (方案→实施→验证) 按 `references/merging.md` "状态演进写法" 写成递进句, 已被覆盖的过渡状态 (待确认/尚未改动/进行中) 不得再出现在正文或进度/风险列; 落盘前跑 `references/polish-rules.md` 自检第 5 条
 5. **Build next-week plan per `references/next-week-plan.md`**: infer from current-week progress and deadlines, then **show the draft to the user and wait for confirmation** before writing to MD. Default is to show 3~7 items with P0/P1/P2 priorities. Do not write the plan to disk without the user responding.
 6. Write `周报-YYYY-MM-Www.md` to `reports/YYYY-MM-Www/`. **必须**严格按下面模板, 两个 H2 小标题不可省略:
 

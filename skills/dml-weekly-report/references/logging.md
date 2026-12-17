@@ -95,12 +95,15 @@ LLM 内部维护一个会话级状态 (不持久化, 关闭会话即丢):
 
 ## Parse the message
 
-Split the user message into entries using these delimiters (in order):
-1. `。` (Chinese period) or `. ` (English period + space)
-2. `\n` (explicit line break)
-3. `上午` / `下午` (time-of-day markers, for diary-style entries)
-
-Cap at 1..N entries; ignore empty fragments.
+0. **剥离元前缀**: 去掉引导语, 只留工作内容本体 (例: `记录昨天工作内容：` / `今日工作：` / `补一下前天：`). 引导语里的日期词仍参与日期解析, 但不要原样写进 entry 正文
+1. Split the user message into entries using these delimiters (in order):
+   - 序号标记 (例: `1、` `2、` `1.` `2.` `（1）` `(1)`) — 用户显式编号时优先按编号分条
+   - `。` (Chinese period) or `. ` (English period + space)
+   - `；` (only when it separates two distinct work items, e.g. "…；随后转向…")
+   - `\n` (explicit line break)
+   - `上午` / `下午` (time-of-day markers, for diary-style entries)
+2. Cap at 1..N entries; ignore empty fragments.
+3. 一条消息里提到多个日期段时 (例: "昨天…今天…"), 先按日期分块, 再在块内分条, 各块记到各自日期小节
 
 ## Classify each entry
 
@@ -127,6 +130,11 @@ Apply the rules in `content-classifier.md`. For each entry, decide one of:
 
 If the resolved date is more than 7 days from today, confirm before writing to a different week's file.
 
+**补记时间戳**: 目标日期 ≠ 今天 (补记历史) 时, 条目的 `- HH:MM` 不能照抄当前时钟当成事件发生时刻:
+- 用户消息里带了时间 (`上午`/`下午`/`HH:MM`) → 用该时间 (只有上午/下午时可取 `${上午=09:00 / 下午=14:00}` 并在 echo 注明)
+- 没带时间 → 用**记录时刻**的 HH:MM, 并在 echo 末尾注明 `(补记，时间戳为记录时刻)`; 不要 "编" 一个更早的时刻
+- 同一天补记多条时允许共用同一时间戳, 条目顺序以插入顺序为准
+
 ## Append to file
 
 Path: `<当前会话根>/notes/YYYY-MM-Www.md` (绝对路径, 例: Obsidian 模式 `/Users/jarvs/Documents/obsidian-notes/WeeklyNotes/notes/2026-06-W25.md`)
@@ -150,7 +158,23 @@ Atomic write: write to `YYYY-MM-Www.md.tmp` first, then `os.rename` to final. Ne
 
 (实际回显用绝对路径, 例如 `📒 已记 2 条 → /Users/jarvs/Documents/obsidian-notes/WeeklyNotes/notes/2026-06-W25.md`)
 
-If classifier flagged anything, list the flagged items separately and ask.
+If classifier flagged anything, list the flagged items separately and ask. 补记历史条目时在 echo 下补一行 `(补记 M/D，时间戳为记录时刻)`（用户给了明确时间则改写为所用时间）.
+
+## 跨条目状态继承检查 (post-log 必做, 与 follow-up 一起)
+
+记完新条目后, 先做一次**同主题状态排查**, 再做进度/风险追问:
+
+1. 读同一周文件 (必要时加上上周文件尾部) 里**同一主题/模块**的已有条目, 找最近一条带 `进度:` / `风险:` 的
+2. 判断新条目是否**推进或覆盖**了它 (例: `方案待确认、尚未改动文件` → `流水线建设初步完成`; `进行中` → `已完成`; `等 XX 回复` → `已回复`)
+3. 如果被覆盖, **不要静默改旧条目** — 回显时指出:
+   ```
+   ⚠️ 12/16 那条的进度/风险已被这条推进（原：方案待确认，尚未改动文件），要同步更新旧条目吗？
+   (示例: 改成「进度:已确认并进入建设」 或 回 无 跳过)
+   ```
+   等用户确认后按 `references/editing.md` 改旧条目 (展示原文 → 确认 → 原子写)
+4. 同时提醒用户新条目是否要补 `进度:` — 新条目若自带状态词 (初步完成/待提交验证/待确认) 要写成 `进度:` 子项, 不要只埋在正文里
+
+**为什么**: 流水账跨天记录同一主题时, 旧条目的过渡状态会过期; 若记录阶段不标记, 写周报时并列摘取就会拼出 "尚未改动文件" + "已初步完成" 这种自相矛盾的内容.
 
 ## Post-log follow-up (重要)
 
